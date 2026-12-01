@@ -1,22 +1,22 @@
 # 量化工程V1.0 代码梳理文档
-*生成时间: 2026-11-24 16:27:34*
+*生成时间: 2026-11-27 21:51:18*
 *选中的目录: backtest, CommonProperties, dashboard, strategy*
 *特殊包含: datas_prepare/C00_SQL 目录（无论是否选中）*
 
 ## 项目统计信息
-- 项目根目录: F:\Quant\Backtrader_PJ1
-- 总文件数: 23 (其中包含 0 个 C00_SQL 特殊文件)
-- Python文件数: 20
+- 项目根目录: F:\Quant\Backtrader_PJ1\Quant
+- 总文件数: 25 (其中包含 0 个 C00_SQL 特殊文件)
+- Python文件数: 22
 - SQL文件数: 3
 - Shell文件数: 0
 - 有效目录数: 7
 
-# Backtrader_PJ1 项目目录结构
-*生成时间: 2026-11-24 16:27:34*
+# Quant 项目目录结构
+*生成时间: 2026-11-27 21:51:18*
 *选中的目录: backtest, CommonProperties, dashboard, strategy*
 *特殊包含: datas_prepare/C00_SQL 目录（无论是否选中）*
 
-📁 Backtrader_PJ1/
+📁 Quant/
     📄 main.py
     📁 backtest/
         📄 __init__.py
@@ -44,7 +44,9 @@
             📄 __init__.py 🔸
     📁 strategy/
         📄 __init__.py
+        📄 analyze_factor_ic.py
         📄 factor_library.py
+        📄 runer_once.py
         📄 strategy_engine.py
 
 # 项目代码内容
@@ -1121,37 +1123,13 @@ class SimpleStrategy(bt.Strategy):
 ## CommonProperties\Base_Properties.py
 
 ```python
-
-
-######################  insight 账号信息  #############################
-user = "USER019331L1"
-password = "F_Y+.3mtc4tU"
-
-######################  本地 mysql 账号信息  #############################
-local_mysql_user = 'root'
-local_mysql_password = "123456"
-local_mysql_database = 'quant'
-local_mysql_host = 'localhost'
-
-
-######################  远程 mysql 账号信息  #############################
-origin_mysql_user = "root"
-# origin_mysql_password = "000000"
-origin_mysql_password = "WZHwzh123!!!"
-origin_mysql_host = "117.72.162.13"
-origin_mysql_database = "quant"
-
-
-######################  tushare   #############################
-ts_token = "300919ac6f3f72efe445092de7643f7e40f8458096149c315c0e467a"
-# ts_token = "ab0fc47587ec2b284dd7a604befdd4fecb5f324554545abe0dc1cdf8abd2"
-
+import json
+from pathlib import Path
 
 ######################  京东云 日志文件 留存地址  #############################
 log_file_window_path = r"F:\QDatas\logs"
 log_file_linux_path = r"/opt/Logs"
 log_file_mac_path = r"/Users/wanghuihui/QuantsProject/Logs"
-
 
 
 ######################  个人 配置 留存地址  #############################
@@ -1160,6 +1138,29 @@ personal_linux_path = r"/opt/ss_property"
 personal_mac_path = r"/Users/wanghuihui/QuantsProject/ss_property"
 
 personal_property_file = r"personal_property.txt"
+
+
+from CommonProperties.set_config import read_personal_property
+personal_property_dict = read_personal_property()
+
+# 远程 mysql
+origin_mysql_user = personal_property_dict["origin_mysql_user"]
+origin_mysql_password = personal_property_dict["origin_mysql_password"]
+origin_mysql_host = personal_property_dict["origin_mysql_host"]
+origin_mysql_database = personal_property_dict["origin_mysql_database"]
+
+# 本地 mysql
+local_mysql_user = personal_property_dict["local_mysql_user"]
+local_mysql_password = personal_property_dict["local_mysql_password"]
+local_mysql_database = personal_property_dict["local_mysql_database"]
+local_mysql_host = personal_property_dict["local_mysql_host"]
+
+# tushare
+ts_token = personal_property_dict["ts_token"]
+
+# insight 账号
+insight_user = personal_property_dict["insight_user"]
+insight_password = personal_property_dict["insight_password"]
 
 
 
@@ -1171,7 +1172,7 @@ personal_property_file = r"personal_property.txt"
 ```python
 import os
 import sys
-from datetime import datetime,date
+from datetime import datetime, date
 import time
 import traceback
 import inspect
@@ -3919,6 +3920,266 @@ __all__ = ['FactorLibrary']
 ```
 
 --------------------------------------------------------------------------------
+## strategy\analyze_factor_ic.py
+
+```python
+# strategy/analyze_factor_ic.py
+# 因子IC检验：单因子 + 各版本composite统一对比
+import pandas as pd
+import numpy as np
+from scipy import stats
+import logging
+from CommonProperties import Mysql_Utils
+import CommonProperties.Base_Properties as base_properties
+from CommonProperties.Base_utils import timing_decorator, script_run
+
+logger = logging.getLogger(__name__)
+
+
+class FactorICAnalyzer:
+    """因子IC检验：单因子 + 各版本composite统一对比"""
+
+    def __init__(self):
+        self.user = base_properties.origin_mysql_user
+        self.password = base_properties.origin_mysql_password
+        self.host = base_properties.origin_mysql_host
+        self.database = base_properties.origin_mysql_database
+
+    @timing_decorator
+    def load_factor_scores(self, start_date, end_date):
+        """加载单因子得分（dwd_factor_summary）"""
+        logger.info(f"加载单因子得分: {start_date} ~ {end_date}")
+
+        df = Mysql_Utils.data_from_mysql_to_dataframe(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            table_name='dwd_factor_summary',
+            start_date=start_date, end_date=end_date
+        )
+
+        if df.empty:
+            logger.error("dwd_factor_summary 为空")
+            return None
+
+        df['ymd'] = pd.to_datetime(df['ymd']).dt.strftime('%Y%m%d')
+        logger.info(f"加载了 {len(df)} 条记录，{df['ymd'].nunique()} 个交易日")
+        return df
+
+    @timing_decorator
+    def load_composite_scores(self, start_date, end_date):
+        """加载各版本composite得分（mart_composite_daily）"""
+        logger.info(f"加载composite得分: {start_date} ~ {end_date}")
+
+        df = Mysql_Utils.data_from_mysql_to_dataframe(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            table_name='mart_composite_daily',
+            start_date=start_date, end_date=end_date
+        )
+
+        if df.empty:
+            logger.warning("mart_composite_daily 为空，跳过composite IC")
+            return None
+
+        df['ymd'] = pd.to_datetime(df['ymd']).dt.strftime('%Y%m%d')
+        logger.info(f"加载了 {len(df)} 条记录，版本: {df['weights_version'].unique().tolist()}")
+        return df
+
+    @timing_decorator
+    def load_future_returns(self, start_date, end_date, horizons=(1, 3, 5)):
+        """加载未来N日收益"""
+        logger.info(f"加载行情数据: {start_date} ~ {end_date}")
+
+        end_dt = pd.to_datetime(end_date) + pd.Timedelta(days=max(horizons) * 2 + 10)
+        end_date_extended = end_dt.strftime('%Y%m%d')
+
+        kline_df = Mysql_Utils.data_from_mysql_to_dataframe(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            table_name='ods_stock_kline_daily_ts',
+            start_date=start_date, end_date=end_date_extended,
+            cols=['ymd', 'stock_code', 'close']
+        )
+
+        if kline_df.empty:
+            logger.error("行情数据为空")
+            return None
+
+        kline_df['ymd'] = pd.to_datetime(kline_df['ymd']).dt.strftime('%Y%m%d')
+        kline_df = kline_df.sort_values(['stock_code', 'ymd'])
+
+        for h in horizons:
+            kline_df[f'ret_{h}d'] = kline_df.groupby('stock_code')['close'].transform(
+                lambda x: x.shift(-h) / x - 1
+            ) * 100
+
+        logger.info(f"行情数据加载完成，共 {len(kline_df)} 条")
+        return kline_df[['ymd', 'stock_code'] + [f'ret_{h}d' for h in horizons]]
+
+    def _calc_daily_ic(self, score_df, return_df, score_col, horizons=(1, 3, 5)):
+        """通用：对某得分列按日算IC"""
+        merged = score_df[['ymd', 'stock_code', score_col]].merge(
+            return_df, on=['ymd', 'stock_code'], how='inner'
+        )
+
+        ic_records = []
+        for ymd, day_df in merged.groupby('ymd'):
+            if len(day_df) < 100:
+                continue
+            for h in horizons:
+                ret_col = f'ret_{h}d'
+                valid = day_df[[score_col, ret_col]].dropna()
+                if len(valid) < 100:
+                    continue
+                ic, _ = stats.spearmanr(valid[score_col], valid[ret_col])
+                ic_records.append({
+                    'ymd': ymd, 'horizon': h,
+                    'ic_value': round(ic, 4),
+                    'stock_count': len(valid)
+                })
+        return pd.DataFrame(ic_records)
+
+    @timing_decorator
+    def calculate_all_ic(self, factor_df, composite_df, return_df, horizons=(1, 3, 5)):
+        """计算所有IC：单因子 + 各版本composite"""
+        all_ic = []
+
+        # 1. 单因子 IC
+        if factor_df is not None:
+            factor_cols = [c for c in factor_df.columns if c.endswith('_score')]
+            logger.info(f"识别到单因子列: {factor_cols}")
+
+            for col in factor_cols:
+                factor_name = col.replace('_score', '')
+                ic_df = self._calc_daily_ic(factor_df, return_df, col, horizons)
+                if not ic_df.empty:
+                    ic_df['factor_name'] = factor_name
+                    ic_df['factor_type'] = 'single'
+                    all_ic.append(ic_df)
+
+        # 2. composite IC（按版本）
+        if composite_df is not None:
+            for version in composite_df['weights_version'].unique():
+                version_df = composite_df[composite_df['weights_version'] == version]
+                ic_df = self._calc_daily_ic(version_df, return_df, 'composite_score', horizons)
+                if not ic_df.empty:
+                    ic_df['factor_name'] = f'composite_{version}'
+                    ic_df['factor_type'] = 'composite'
+                    all_ic.append(ic_df)
+
+        if not all_ic:
+            logger.error("无有效IC数据")
+            return None
+
+        result = pd.concat(all_ic, ignore_index=True)
+        logger.info(f"IC计算完成，共 {len(result)} 条记录")
+        return result
+
+    @timing_decorator
+    def save_to_mysql(self, ic_df):
+        """保存IC结果"""
+        if ic_df.empty:
+            logger.warning("无IC数据可保存")
+            return
+
+        out_df = ic_df.copy()
+        out_df['ymd'] = pd.to_datetime(out_df['ymd'], format='%Y%m%d').dt.strftime('%Y-%m-%d')
+
+        Mysql_Utils.data_from_dataframe_to_mysql(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            df=out_df[['ymd', 'factor_name', 'factor_type', 'horizon', 'ic_value', 'stock_count']],
+            table_name='mart_factor_ic_daily',
+            merge_on=['ymd', 'factor_name', 'factor_type', 'horizon']
+        )
+        logger.info(f"已保存 {len(out_df)} 条IC记录")
+
+    @timing_decorator
+    def print_report(self, ic_df):
+        """打印对比报告"""
+        print("\n" + "=" * 75)
+        print("因子IC检验报告（单因子 vs 各版本composite）")
+        print("=" * 75)
+
+        for ftype in ['single', 'composite']:
+            subset = ic_df[ic_df['factor_type'] == ftype]
+            if subset.empty:
+                continue
+
+            title = "【单因子】" if ftype == 'single' else "【composite（按权重版本）】"
+            print(f"\n{title}")
+            print("-" * 75)
+            print(f"{'因子名':<25}{'周期':<6}{'IC均值':<10}{'ICIR':<10}{'IC>0占比':<12}{'样本'}")
+            print("-" * 75)
+
+            for fname in subset['factor_name'].unique():
+                fdata = subset[subset['factor_name'] == fname]
+                for h in [1, 3, 5]:
+                    sub = fdata[fdata['horizon'] == h]['ic_value'].dropna()
+                    if len(sub) == 0:
+                        continue
+                    ic_mean, ic_std = sub.mean(), sub.std()
+                    icir = ic_mean / ic_std if ic_std > 0 else 0
+                    pos = (sub > 0).mean() * 100
+
+                    if abs(ic_mean) > 0.03 and icir > 0.3:
+                        rating = "✅"
+                    elif abs(ic_mean) > 0.02 and icir > 0.2:
+                        rating = "🟡"
+                    elif abs(ic_mean) > 0.01:
+                        rating = "🟠"
+                    else:
+                        rating = "🔴"
+
+                    name_display = fname if h == 1 else ''
+                    print(f"{name_display:<25}{h}日    {ic_mean:<10.4f}{icir:<10.4f}{pos:<12.0f}%{len(sub)}  {rating}")
+
+        print("\n" + "=" * 75)
+
+    @script_run(script_name="analyze_factor_ic.py")
+    def run(self, start_date, end_date, save_to_mysql=True):
+        """主流程"""
+        logger.info("开始因子IC检验")
+
+        factor_df = self.load_factor_scores(start_date, end_date)
+        composite_df = self.load_composite_scores(start_date, end_date)
+
+        if factor_df is None and composite_df is None:
+            logger.error("无数据可分析")
+            return None
+
+        return_df = self.load_future_returns(start_date, end_date)
+        if return_df is None:
+            return None
+
+        ic_df = self.calculate_all_ic(factor_df, composite_df, return_df)
+        if ic_df is None or ic_df.empty:
+            logger.error("IC计算失败")
+            return None
+
+        self.print_report(ic_df)
+
+        if save_to_mysql:
+            self.save_to_mysql(ic_df)
+
+        return ic_df
+
+
+if __name__ == '__main__':
+    from CommonProperties.DateUtility import DateUtility
+    from CommonProperties import set_config
+
+    set_config.setup_logging_config()
+
+    end_date = DateUtility.today()
+    start_date = DateUtility.first_day_of_month(-10)
+
+    analyzer = FactorICAnalyzer()
+    ic_df = analyzer.run(start_date, end_date, save_to_mysql=True)
+
+    if ic_df is not None:
+        ic_df.to_csv('factor_ic_analysis.csv', index=False, encoding='utf-8-sig')
+        print("\n详细结果已保存到 factor_ic_analysis.csv")
+
+```
+
+--------------------------------------------------------------------------------
 ## strategy\factor_library.py
 
 ```python
@@ -4608,210 +4869,431 @@ class FactorLibrary:
             return pd.DataFrame(columns=['ymd', 'stock_code', 'price_shrink_score'])
 
 
+    # @timing_decorator
+    # def shrink_down_combo_factor(self, start_date, end_date,
+    #                              baseline='ma20',
+    #                              min_streak_vol=3, max_streak_vol=5,
+    #                              min_streak_down=3, max_streak_down=4,
+    #                              combine='geo',
+    #                              reverse=False, save_to_cache=True):
+    #     """
+    #     计算"连缩量且连阴线"组合因子百分制评分（0-100分）
+    #     source_table: dwd_stock_technical_indicators（量） + ods_stock_kline_daily_ts（价）
+    #     定义（双条件同时满足才纳入）：
+    #         条件1（量）：截至今日连续 min_streak_vol 天以上，每日成交量低于均量基准线
+    #                     （放量日清零，深度=低于均量的幅度%累计，封顶 max_streak_vol 天）；
+    #         条件2（价）：截至今日连续 min_streak_down 天以上，每日均为阴线（close<open，
+    #                     阳线日清零，深度=阴线实体跌幅%累计，封顶 max_streak_down 天）；
+    #         任一端不满足 → 整体 0 分（不输出）。
+    #     计算公式（两步）：
+    #         第一步（两端各自的段内深度）：
+    #             raw_vol(t)  = Σ_{lag=0}^{S_vol(t)-1}  shortfall(t-lag)，S_vol  < min_streak_vol  记 0
+    #             raw_down(t) = Σ_{lag=0}^{S_down(t)-1} down_depth(t-lag)，S_down < min_streak_down 记 0
+    #         第二步（在双满足的股票内合成，先各自截面排名成 [1,100] 消除量纲）：
+    #             combine='geo'（默认）：combo = √(vol_pct × down_pct)，几何平均——
+    #                 强调"双强"，一边 100 一边 20 → 约 45 分，不会被单边拉高；
+    #             combine='mean'：combo = (vol_pct + down_pct) / 2，算术平均——容忍一端偏强；
+    #             combine='min'：combo = min(vol_pct, down_pct)——最严，取短板。
+    #     每日输出 combo_score ∈ [0,100]；reverse=True 在双满足集合内整体反向。
+    #     注意：
+    #         - 价端为 K 线颜色口径（阴线 is_down），假阳线（收阳但实际下跌）会打断连阴；
+    #         - 停牌日两端均无数据，同时打断两边的连续计数；
+    #         - 双条件都满足的股票通常每天只有几十到几百只（单条件可能上千），
+    #           输出不补全 0 分股票——"未双满足"与"很差"在此因子中同义；
+    #         - 若某交易日双满足的股票只有 1 只，该票 vol_pct/down_pct 直接给 100。
+    #     """
+    #     try:
+    #         import numpy as np
+    #
+    #         vs_col = {'ma5': 'volume_vs_ma5', 'ma20': 'volume_vs_ma20'}.get(baseline)
+    #         if vs_col is None:
+    #             raise ValueError(f"baseline 只支持 'ma5'/'ma20'，收到: {baseline}")
+    #         if combine not in ('geo', 'mean', 'min'):
+    #             raise ValueError(f"combine 必须是 'geo'/'mean'/'min'，收到: {combine}")
+    #
+    #         backtrack = max(max_streak_vol, max_streak_down)
+    #
+    #         # ========== 1. 交易日与目标区间 ==========
+    #         query_start = (pd.to_datetime(start_date)
+    #                        - pd.Timedelta(days=backtrack * 2 + 20)).strftime('%Y%m%d')
+    #         all_days = self.get_trading_days(query_start, end_date)
+    #         if not all_days:
+    #             return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
+    #
+    #         start_idx = next((i for i, d in enumerate(all_days) if d >= start_date), None)
+    #         end_idx = next((i for i in range(len(all_days) - 1, -1, -1) if all_days[i] <= end_date), None)
+    #         if start_idx is None or end_idx is None:
+    #             return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
+    #
+    #         target_days = all_days[start_idx:end_idx + 1]
+    #         earliest_idx = max(0, start_idx - backtrack)
+    #         query_start_data = all_days[earliest_idx]
+    #
+    #         # ========== 2a. 量端数据 ==========
+    #         tech_df = Mysql_Utils.data_from_mysql_to_dataframe(
+    #             user=self.user, password=self.password, host=self.host, database=self.database,
+    #             table_name='dwd_stock_technical_indicators',
+    #             start_date=query_start_data, end_date=end_date,
+    #             cols=['ymd', 'stock_code', vs_col]
+    #         )
+    #         if tech_df.empty:
+    #             return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
+    #
+    #         tech_df['ymd'] = pd.to_datetime(tech_df['ymd']).dt.strftime('%Y%m%d')
+    #         tech_df['shortfall'] = (-tech_df[vs_col]).clip(lower=0).fillna(0)
+    #         tech_df['is_below'] = (tech_df[vs_col] < 0).fillna(False).astype(float)
+    #
+    #         # ========== 2b. 价端数据（K线颜色口径，含 today_pct 实体跌幅） ==========
+    #         kline_df = Mysql_Utils.data_from_mysql_to_dataframe(
+    #             user=self.user, password=self.password, host=self.host, database=self.database,
+    #             table_name='ods_stock_kline_daily_ts',
+    #             start_date=query_start_data, end_date=end_date,
+    #             cols=['ymd', 'stock_code', 'is_down', 'today_pct']
+    #         )
+    #         if kline_df.empty:
+    #             return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
+    #
+    #         kline_df['ymd'] = pd.to_datetime(kline_df['ymd']).dt.strftime('%Y%m%d')
+    #         kline_df['down_depth'] = (-kline_df['today_pct']).clip(lower=0).fillna(0)
+    #         kline_df['is_down_f'] = kline_df['is_down'].fillna(0).astype(float)
+    #
+    #         # ========== 3. 两端矩阵 + 各自的 S / raw ==========
+    #         def _seg_depth(flag_m, depth_m, max_streak, min_streak):
+    #             """S 连续计数（清零+封顶）→ 当前段深度累计 → 不足 min_streak 判 0"""
+    #             S = flag_m.apply(lambda s: s * s.groupby((s == 0).cumsum()).cumsum(), axis=0)
+    #             S = S.clip(upper=max_streak)
+    #             raw = pd.DataFrame(0.0, index=flag_m.index, columns=flag_m.columns)
+    #             for lag in range(max_streak):
+    #                 raw = raw.add(depth_m.shift(lag).fillna(0) * (S > lag), fill_value=0)
+    #             return raw.where(S >= min_streak, 0.0)
+    #
+    #         short_m = tech_df.pivot_table(index='ymd', columns='stock_code',
+    #                                       values='shortfall', aggfunc='max')
+    #         short_m = short_m.reindex(index=all_days).fillna(0)
+    #         below_m = tech_df.pivot_table(index='ymd', columns='stock_code',
+    #                                       values='is_below', aggfunc='max')
+    #         below_m = below_m.reindex(index=all_days).fillna(0)
+    #
+    #         depth_m = kline_df.pivot_table(index='ymd', columns='stock_code',
+    #                                        values='down_depth', aggfunc='max')
+    #         depth_m = depth_m.reindex(index=all_days).fillna(0)
+    #         down_m = kline_df.pivot_table(index='ymd', columns='stock_code',
+    #                                       values='is_down_f', aggfunc='max')
+    #         down_m = down_m.reindex(index=all_days).fillna(0)
+    #
+    #         raw_vol = _seg_depth(below_m, short_m, max_streak_vol, min_streak_vol)
+    #         raw_down = _seg_depth(down_m, depth_m, max_streak_down, min_streak_down)
+    #
+    #         # ========== 4. 截目标区间、转长格式、双条件合并 ==========
+    #         vol_long = (raw_vol.loc[target_days].rename_axis('ymd').reset_index()
+    #                     .melt(id_vars='ymd', var_name='stock_code', value_name='raw_vol'))
+    #         down_long = (raw_down.loc[target_days].rename_axis('ymd').reset_index()
+    #                      .melt(id_vars='ymd', var_name='stock_code', value_name='raw_down'))
+    #
+    #         combo_long = vol_long.merge(down_long, on=['ymd', 'stock_code'], how='inner')
+    #         # 双条件门槛：任一端 raw=0（未达 min_streak 或无深度）→ 剔除
+    #         combo_long = combo_long[(combo_long['raw_vol'] > 0) & (combo_long['raw_down'] > 0)].copy()
+    #
+    #         if combo_long.empty:
+    #             logger.warning("无同时满足连缩与连阴的股票，组合因子输出为空")
+    #             result_df = pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
+    #         else:
+    #             # 在双满足集合内分别截面排名
+    #             combo_long['vol_rank'] = combo_long.groupby('ymd')['raw_vol'].rank(method='min')
+    #             combo_long['down_rank'] = combo_long.groupby('ymd')['raw_down'].rank(method='min')
+    #
+    #             # 各自映射到 [1,100]（向量化；当日仅 1 只时给满分，避免除零）
+    #             grp_v = combo_long.groupby('ymd')['vol_rank']
+    #             grp_d = combo_long.groupby('ymd')['down_rank']
+    #
+    #             combo_long['vol_pct'] = (1 + 99 * (combo_long['vol_rank'] - 1)
+    #                                      / (grp_v.transform('max') - 1)).round(2)
+    #             combo_long['down_pct'] = (1 + 99 * (combo_long['down_rank'] - 1)
+    #                                       / (grp_d.transform('max') - 1)).round(2)
+    #
+    #             combo_long.loc[grp_v.transform('max') == 1, 'vol_pct'] = 100.0
+    #             combo_long.loc[grp_d.transform('max') == 1, 'down_pct'] = 100.0
+    #
+    #             # 合成
+    #             if combine == 'geo':
+    #                 combo_long['combo_score'] = np.sqrt(combo_long['vol_pct']
+    #                                                     * combo_long['down_pct']).round(2)
+    #             elif combine == 'mean':
+    #                 combo_long['combo_score'] = ((combo_long['vol_pct']
+    #                                               + combo_long['down_pct']) / 2).round(2)
+    #             else:  # 'min'
+    #                 combo_long['combo_score'] = combo_long[['vol_pct', 'down_pct']].min(axis=1).round(2)
+    #
+    #             if reverse:
+    #                 combo_long['combo_score'] = (101 - combo_long['combo_score']).clip(1, 100).round(2)
+    #
+    #             result_df = combo_long[['ymd', 'stock_code', 'combo_score']]
+    #
+    #         logger.info(f"连缩量且连阴线组合因子计算完成：共{len(result_df)}条记录")
+    #
+    #         if save_to_cache:
+    #             self.cached_factors['shrink_down'] = result_df.copy()
+    #         return result_df
+    #
+    #     except Exception as e:
+    #         logger.error(f"计算组合因子失败：{str(e)}")
+    #         import traceback
+    #         logger.error(traceback.format_exc())
+    #         return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
+
+
     @timing_decorator
-    def shrink_down_combo_factor(self, start_date, end_date,
-                                 baseline='ma20',
-                                 min_streak_vol=3, max_streak_vol=5,
-                                 min_streak_down=3, max_streak_down=4,
-                                 combine='geo',
-                                 reverse=False, save_to_cache=True):
+    def chip_concentration_score(self, start_date, end_date, reverse=False, save_to_cache=True):
         """
-        计算"连缩量且连阴线"组合因子百分制评分（0-100分）
-        source_table: dwd_stock_technical_indicators（量） + ods_stock_kline_daily_ts（价）
-        定义（双条件同时满足才纳入）：
-            条件1（量）：截至今日连续 min_streak_vol 天以上，每日成交量低于均量基准线
-                        （放量日清零，深度=低于均量的幅度%累计，封顶 max_streak_vol 天）；
-            条件2（价）：截至今日连续 min_streak_down 天以上，每日均为阴线（close<open，
-                        阳线日清零，深度=阴线实体跌幅%累计，封顶 max_streak_down 天）；
-            任一端不满足 → 整体 0 分（不输出）。
-        计算公式（两步）：
-            第一步（两端各自的段内深度）：
-                raw_vol(t)  = Σ_{lag=0}^{S_vol(t)-1}  shortfall(t-lag)，S_vol  < min_streak_vol  记 0
-                raw_down(t) = Σ_{lag=0}^{S_down(t)-1} down_depth(t-lag)，S_down < min_streak_down 记 0
-            第二步（在双满足的股票内合成，先各自截面排名成 [1,100] 消除量纲）：
-                combine='geo'（默认）：combo = √(vol_pct × down_pct)，几何平均——
-                    强调"双强"，一边 100 一边 20 → 约 45 分，不会被单边拉高；
-                combine='mean'：combo = (vol_pct + down_pct) / 2，算术平均——容忍一端偏强；
-                combine='min'：combo = min(vol_pct, down_pct)——最严，取短板。
-        每日输出 combo_score ∈ [0,100]；reverse=True 在双满足集合内整体反向。
-        注意：
-            - 价端为 K 线颜色口径（阴线 is_down），假阳线（收阳但实际下跌）会打断连阴；
-            - 停牌日两端均无数据，同时打断两边的连续计数；
-            - 双条件都满足的股票通常每天只有几十到几百只（单条件可能上千），
-              输出不补全 0 分股票——"未双满足"与"很差"在此因子中同义；
-            - 若某交易日双满足的股票只有 1 只，该票 vol_pct/down_pct 直接给 100。
+        计算筹码集中度因子百分制评分（0-100分）
+        source_table: ods_stock_chouma_insight
+        逻辑（静态密度）：
+            concentration(t) = (cost_85pct - cost_15pct) / (cost_85pct + cost_15pct)
+            物理含义：85%分位与15%分位持仓成本的相对宽度，越小说明筹码越密集
+            （业界标准口径，避免用 max/min 极值，抗异常成交）。
+            每日截面上对 concentration 排名映射到 [1,100]：
+            reverse=False（默认）：concentration 越小（越密集）→ 得分越高；
+            reverse=True：反向（用于检验密集是否反而是利空）。
+        异常值处理：
+            - cost_85pct <= cost_15pct 或缺失 → 当日该票不参与打分（0分）；
+            - 分母加 1e-6 防除零。
+        注意：集中度与低换手率天然相关，需与 volume_shrink 因子做相关性/增量检验。
         """
         try:
-            import numpy as np
-
-            vs_col = {'ma5': 'volume_vs_ma5', 'ma20': 'volume_vs_ma20'}.get(baseline)
-            if vs_col is None:
-                raise ValueError(f"baseline 只支持 'ma5'/'ma20'，收到: {baseline}")
-            if combine not in ('geo', 'mean', 'min'):
-                raise ValueError(f"combine 必须是 'geo'/'mean'/'min'，收到: {combine}")
-
-            backtrack = max(max_streak_vol, max_streak_down)
-
-            # ========== 1. 交易日与目标区间 ==========
-            query_start = (pd.to_datetime(start_date)
-                           - pd.Timedelta(days=backtrack * 2 + 20)).strftime('%Y%m%d')
-            all_days = self.get_trading_days(query_start, end_date)
-            if not all_days:
-                return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
-
-            start_idx = next((i for i, d in enumerate(all_days) if d >= start_date), None)
-            end_idx = next((i for i in range(len(all_days) - 1, -1, -1) if all_days[i] <= end_date), None)
-            if start_idx is None or end_idx is None:
-                return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
-
-            target_days = all_days[start_idx:end_idx + 1]
-            earliest_idx = max(0, start_idx - backtrack)
-            query_start_data = all_days[earliest_idx]
-
-            # ========== 2a. 量端数据 ==========
-            tech_df = Mysql_Utils.data_from_mysql_to_dataframe(
+            chouma_df = Mysql_Utils.data_from_mysql_to_dataframe(
                 user=self.user, password=self.password, host=self.host, database=self.database,
-                table_name='dwd_stock_technical_indicators',
-                start_date=query_start_data, end_date=end_date,
-                cols=['ymd', 'stock_code', vs_col]
+                table_name='ods_stock_chouma_insight',
+                start_date=start_date, end_date=end_date,
+                cols=['ymd', 'stock_code', 'cost_15pct', 'cost_85pct']
             )
-            if tech_df.empty:
-                return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
 
-            tech_df['ymd'] = pd.to_datetime(tech_df['ymd']).dt.strftime('%Y%m%d')
-            tech_df['shortfall'] = (-tech_df[vs_col]).clip(lower=0).fillna(0)
-            tech_df['is_below'] = (tech_df[vs_col] < 0).fillna(False).astype(float)
+            if chouma_df.empty:
+                return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_concentration_score'])
 
-            # ========== 2b. 价端数据（K线颜色口径，含 today_pct 实体跌幅） ==========
-            kline_df = Mysql_Utils.data_from_mysql_to_dataframe(
-                user=self.user, password=self.password, host=self.host, database=self.database,
-                table_name='ods_stock_kline_daily_ts',
-                start_date=query_start_data, end_date=end_date,
-                cols=['ymd', 'stock_code', 'is_down', 'today_pct']
+            for col in ['cost_15pct', 'cost_85pct']:
+                chouma_df[col] = pd.to_numeric(chouma_df[col], errors='coerce')
+
+            # 有效样本：分位严格递增且为正
+            valid_mask = (chouma_df['cost_85pct'] > chouma_df['cost_15pct']) & \
+                         (chouma_df['cost_15pct'] > 0)
+            chouma_df = chouma_df[valid_mask].copy()
+
+            chouma_df['concentration'] = (
+                    (chouma_df['cost_85pct'] - chouma_df['cost_15pct']) /
+                    (chouma_df['cost_85pct'] + chouma_df['cost_15pct'] + 1e-6)
             )
-            if kline_df.empty:
-                return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
 
-            kline_df['ymd'] = pd.to_datetime(kline_df['ymd']).dt.strftime('%Y%m%d')
-            kline_df['down_depth'] = (-kline_df['today_pct']).clip(lower=0).fillna(0)
-            kline_df['is_down_f'] = kline_df['is_down'].fillna(0).astype(float)
+            # 截面排名 → [1,100]
+            chouma_df['conc_rank'] = chouma_df.groupby('ymd')['concentration'].rank(
+                method='min', ascending=not reverse)
+            chouma_df['max_rank'] = chouma_df.groupby('ymd')['conc_rank'].transform('max')
 
-            # ========== 3. 两端矩阵 + 各自的 S / raw ==========
-            def _seg_depth(flag_m, depth_m, max_streak, min_streak):
-                """S 连续计数（清零+封顶）→ 当前段深度累计 → 不足 min_streak 判 0"""
-                S = flag_m.apply(lambda s: s * s.groupby((s == 0).cumsum()).cumsum(), axis=0)
-                S = S.clip(upper=max_streak)
-                raw = pd.DataFrame(0.0, index=flag_m.index, columns=flag_m.columns)
-                for lag in range(max_streak):
-                    raw = raw.add(depth_m.shift(lag).fillna(0) * (S > lag), fill_value=0)
-                return raw.where(S >= min_streak, 0.0)
+            chouma_df['chip_concentration_score'] = 100.0
+            mask_multi = chouma_df['max_rank'] > 1
+            chouma_df.loc[mask_multi, 'chip_concentration_score'] = (
+                    1 + 99 * (chouma_df.loc[mask_multi, 'conc_rank'] - 1)
+                    / (chouma_df.loc[mask_multi, 'max_rank'] - 1)
+            ).round(2)
 
-            short_m = tech_df.pivot_table(index='ymd', columns='stock_code',
-                                          values='shortfall', aggfunc='max')
-            short_m = short_m.reindex(index=all_days).fillna(0)
-            below_m = tech_df.pivot_table(index='ymd', columns='stock_code',
-                                          values='is_below', aggfunc='max')
-            below_m = below_m.reindex(index=all_days).fillna(0)
+            result_df = chouma_df[['ymd', 'stock_code', 'chip_concentration_score']]
 
-            depth_m = kline_df.pivot_table(index='ymd', columns='stock_code',
-                                           values='down_depth', aggfunc='max')
-            depth_m = depth_m.reindex(index=all_days).fillna(0)
-            down_m = kline_df.pivot_table(index='ymd', columns='stock_code',
-                                          values='is_down_f', aggfunc='max')
-            down_m = down_m.reindex(index=all_days).fillna(0)
-
-            raw_vol = _seg_depth(below_m, short_m, max_streak_vol, min_streak_vol)
-            raw_down = _seg_depth(down_m, depth_m, max_streak_down, min_streak_down)
-
-            # ========== 4. 截目标区间、转长格式、双条件合并 ==========
-            vol_long = (raw_vol.loc[target_days].rename_axis('ymd').reset_index()
-                        .melt(id_vars='ymd', var_name='stock_code', value_name='raw_vol'))
-            down_long = (raw_down.loc[target_days].rename_axis('ymd').reset_index()
-                         .melt(id_vars='ymd', var_name='stock_code', value_name='raw_down'))
-
-            combo_long = vol_long.merge(down_long, on=['ymd', 'stock_code'], how='inner')
-            # 双条件门槛：任一端 raw=0（未达 min_streak 或无深度）→ 剔除
-            combo_long = combo_long[(combo_long['raw_vol'] > 0) & (combo_long['raw_down'] > 0)].copy()
-
-            if combo_long.empty:
-                logger.warning("无同时满足连缩与连阴的股票，组合因子输出为空")
-                result_df = pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
-            else:
-                # 在双满足集合内分别截面排名
-                combo_long['vol_rank'] = combo_long.groupby('ymd')['raw_vol'].rank(method='min')
-                combo_long['down_rank'] = combo_long.groupby('ymd')['raw_down'].rank(method='min')
-
-                # 各自映射到 [1,100]（向量化；当日仅 1 只时给满分，避免除零）
-                grp_v = combo_long.groupby('ymd')['vol_rank']
-                grp_d = combo_long.groupby('ymd')['down_rank']
-
-                combo_long['vol_pct'] = (1 + 99 * (combo_long['vol_rank'] - 1)
-                                         / (grp_v.transform('max') - 1)).round(2)
-                combo_long['down_pct'] = (1 + 99 * (combo_long['down_rank'] - 1)
-                                          / (grp_d.transform('max') - 1)).round(2)
-
-                combo_long.loc[grp_v.transform('max') == 1, 'vol_pct'] = 100.0
-                combo_long.loc[grp_d.transform('max') == 1, 'down_pct'] = 100.0
-
-                # 合成
-                if combine == 'geo':
-                    combo_long['combo_score'] = np.sqrt(combo_long['vol_pct']
-                                                        * combo_long['down_pct']).round(2)
-                elif combine == 'mean':
-                    combo_long['combo_score'] = ((combo_long['vol_pct']
-                                                  + combo_long['down_pct']) / 2).round(2)
-                else:  # 'min'
-                    combo_long['combo_score'] = combo_long[['vol_pct', 'down_pct']].min(axis=1).round(2)
-
-                if reverse:
-                    combo_long['combo_score'] = (101 - combo_long['combo_score']).clip(1, 100).round(2)
-
-                result_df = combo_long[['ymd', 'stock_code', 'combo_score']]
-
-            logger.info(f"连缩量且连阴线组合因子计算完成：共{len(result_df)}条记录")
+            logger.info(f"筹码集中度因子计算完成：共{len(result_df)}条记录")
 
             if save_to_cache:
-                self.cached_factors['shrink_down'] = result_df.copy()
+                self.cached_factors['chip_concentration'] = result_df.copy()
+
             return result_df
 
         except Exception as e:
-            logger.error(f"计算组合因子失败：{str(e)}")
-            import traceback
-            logger.error(traceback.format_exc())
-            return pd.DataFrame(columns=['ymd', 'stock_code', 'combo_score'])
-
+            logger.error(f"计算筹码集中度因子失败：{str(e)}")
+            return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_concentration_score'])
 
     @timing_decorator
-    def aggregate_factors(self, start_date, end_date, weights=None, factors=None,
-                          zero_fill_factors=('shrink_down',), save_to_mysql=True):
+    def chip_low_position_score(self, start_date, end_date, save_to_cache=True):
         """
-        因子汇总：把缓存中的各因子得分合并成全市场宽表，计算多因子加权综合分，写入 dwd_factor_summary。
+        计算筹码低位因子百分制评分（0-100分）
+        source_table: ods_stock_chouma_insight
+        逻辑（价格位置）：现价在筹码密集区中的相对位置
+            position(t) = (close - cost_15pct) / (cost_85pct - cost_15pct)
+            position ≈ 0：现价贴近密集区下沿（85%持仓者成本高于现价，深套区，潜在反弹）
+            position ≈ 1：现价贴近密集区上沿（获利抛压重）
+            每日截面上对 position 升序排名映射到 [1,100]（位置越低分越高）。
+        物理含义：贴近密集区下沿 = 上方全是套牢盘（抛压已释放），
+            且接近主力成本底线，是"低位"的筹码口径定义（与价格口径的"创新低"不同）。
+        异常值处理：
+            - 密集区宽度 <= 0（一字板长期票分位数重合）→ 该票当日0分；
+            - position 截断到 [0, 2]，防止停牌复牌跳变产生极端值主导排名。
+        """
+        try:
+            chouma_df = Mysql_Utils.data_from_mysql_to_dataframe(
+                user=self.user, password=self.password, host=self.host, database=self.database,
+                table_name='ods_stock_chouma_insight',
+                start_date=start_date, end_date=end_date,
+                cols=['ymd', 'stock_code', 'close', 'cost_15pct', 'cost_85pct']
+            )
+
+            if chouma_df.empty:
+                return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_low_position_score'])
+
+            for col in ['close', 'cost_15pct', 'cost_85pct']:
+                chouma_df[col] = pd.to_numeric(chouma_df[col], errors='coerce')
+
+            width = chouma_df['cost_85pct'] - chouma_df['cost_15pct']
+            valid_mask = (width > 0) & (chouma_df['close'] > 0)
+            chouma_df = chouma_df[valid_mask].copy()
+
+            chouma_df['position'] = ((chouma_df['close'] - chouma_df['cost_15pct']) / width).clip(0, 2)
+
+            # 位置越低分越高
+            chouma_df['pos_rank'] = chouma_df.groupby('ymd')['position'].rank(method='min')
+            chouma_df['max_rank'] = chouma_df.groupby('ymd')['pos_rank'].transform('max')
+
+            chouma_df['chip_low_position_score'] = 100.0
+            mask_multi = chouma_df['max_rank'] > 1
+            chouma_df.loc[mask_multi, 'chip_low_position_score'] = (
+                    1 + 99 * (chouma_df.loc[mask_multi, 'max_rank'] - chouma_df.loc[mask_multi, 'pos_rank'])
+                    / (chouma_df.loc[mask_multi, 'max_rank'] - 1)
+            ).round(2)
+
+            result_df = chouma_df[['ymd', 'stock_code', 'chip_low_position_score']]
+
+            logger.info(f"筹码低位因子计算完成：共{len(result_df)}条记录")
+
+            if save_to_cache:
+                self.cached_factors['chip_low_position'] = result_df.copy()
+
+            return result_df
+
+        except Exception as e:
+            logger.error(f"计算筹码低位因子失败：{str(e)}")
+            return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_low_position_score'])
+
+    @timing_decorator
+    def chip_gather_trend_score(self, start_date, end_date, lookback_days=20,
+                                min_history=10, save_to_cache=True):
+        """
+        计算筹码集中趋势因子百分制评分（0-100分）
+        source_table: ods_stock_chouma_insight
+        逻辑（动态集中）：近期筹码在低价区快速集中的趋势
+            第一步（集中度变化率）：
+                conc_chg(t) = concentration(t) / concentration(t-lookback) - 1
+                为负 = 密集区在收窄 = 筹码在集中
+                （用变化率而非差值，消除不同股价量级的影响）
+            第二步（低位确认，乘法交互而非硬过滤）：
+                用 chip_low_position 的思路：现价贴近密集区下沿 → 确认是"低位集中"
+                low_pos(t) = (close - cost_15pct) / (cost_85pct - cost_15pct)，截断[0,2]
+                raw(t) = (-conc_chg) × (2 - low_pos)    ← 集中越快、位置越低，raw 越大
+            第三步：每日截面对 raw 排名映射 [1,100]，无有效历史的股票0分。
+        参数：
+            lookback_days: 变化率窗口，默认20个交易日（约1个月吸筹周期）；
+            min_history: 要求至少有 lookback 窗口内 60% 的交易日有筹码数据，否则该票该日0分
+                （次新股筹码历史不足，不参与打分）。
+        物理含义：密集区收窄 + 现价贴近下沿 = 高位套牢盘割肉、新资金在低位承接
+            （散户割肉、主力吸筹的筹码口径画像）。
+        注意：
+            - 与静态密度因子（chip_concentration）区分开：本因子赚"变化"的钱，前者赚"结构"的钱；
+            - winner_rate 的变化率可作为备选/叠加指标，建议先单独检验再合成。
+        """
+        try:
+            # 回溯取数：算 lookback 日变化率需要向前多取数据
+            query_start = (pd.to_datetime(start_date)
+                           - pd.Timedelta(days=lookback_days * 2 + 20)).strftime('%Y%m%d')
+
+            chouma_df = Mysql_Utils.data_from_mysql_to_dataframe(
+                user=self.user, password=self.password, host=self.host, database=self.database,
+                table_name='ods_stock_chouma_insight',
+                start_date=query_start, end_date=end_date,
+                cols=['ymd', 'stock_code', 'close', 'cost_15pct', 'cost_85pct']
+            )
+
+            if chouma_df.empty:
+                return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_gather_trend_score'])
+
+            for col in ['close', 'cost_15pct', 'cost_85pct']:
+                chouma_df[col] = pd.to_numeric(chouma_df[col], errors='coerce')
+
+            chouma_df['ymd'] = pd.to_datetime(chouma_df['ymd']).dt.strftime('%Y%m%d')
+            chouma_df = chouma_df.sort_values(['stock_code', 'ymd'])
+
+            # 有效样本
+            width = chouma_df['cost_85pct'] - chouma_df['cost_15pct']
+            valid_mask = (width > 0) & (chouma_df['close'] > 0)
+            chouma_df = chouma_df[valid_mask].copy()
+
+            # 集中度 + 价格位置
+            chouma_df['concentration'] = (width / (chouma_df['cost_85pct'] + chouma_df['cost_15pct'] + 1e-6))
+            chouma_df['low_pos'] = ((chouma_df['close'] - chouma_df['cost_15pct']) / width).clip(0, 2)
+
+            # 按股票分组算 lookback 日前的集中度（用 shift，而非 join 精确交易日，筹码数据逐日连续，够用）
+            chouma_df['conc_prev'] = chouma_df.groupby('stock_code')['concentration'].shift(lookback_days)
+
+            # 历史充足性检查：窗口内数据天数
+            chouma_df['has_data'] = chouma_df['conc_prev'].notna().astype(int)
+            chouma_df['hist_days'] = chouma_df.groupby('stock_code')['has_data'].transform(
+                lambda s: s.rolling(lookback_days, min_periods=1).sum()
+            )
+
+            valid_hist = chouma_df['hist_days'] >= lookback_days * 0.6
+
+            # 变化率（为负=集中），取负号使"集中"为正
+            conc_chg = chouma_df['concentration'] / (chouma_df['conc_prev'] + 1e-6) - 1
+            chouma_df['raw_score'] = (-conc_chg) * (2 - chouma_df['low_pos'])
+
+            # 只保留目标区间 + 历史充足 + 变化率有效的记录
+            chouma_df = chouma_df[
+                (chouma_df['ymd'] >= start_date) &
+                valid_hist &
+                chouma_df['raw_score'].notna()
+                ].copy()
+
+            if chouma_df.empty:
+                logger.warning("无有效筹码集中趋势数据")
+                return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_gather_trend_score'])
+
+            # 截面排名 → [1,100]
+            chouma_df['raw_rank'] = chouma_df.groupby('ymd')['raw_score'].rank(method='min')
+            chouma_df['max_rank'] = chouma_df.groupby('ymd')['raw_rank'].transform('max')
+
+            chouma_df['chip_gather_trend_score'] = 100.0
+            mask_multi = chouma_df['max_rank'] > 1
+            chouma_df.loc[mask_multi, 'chip_gather_trend_score'] = (
+                    1 + 99 * (chouma_df.loc[mask_multi, 'raw_rank'] - 1)
+                    / (chouma_df.loc[mask_multi, 'max_rank'] - 1)
+            ).round(2)
+
+            result_df = chouma_df[['ymd', 'stock_code', 'chip_gather_trend_score']]
+
+            logger.info(f"筹码集中趋势因子计算完成：共{len(result_df)}条记录")
+
+            if save_to_cache:
+                self.cached_factors['chip_gather_trend'] = result_df.copy()
+
+            return result_df
+
+        except Exception as e:
+            logger.error(f"计算筹码集中趋势因子失败：{str(e)}")
+            import traceback
+            logger.error(traceback.format_exc())
+            return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_gather_trend_score'])
+
+    @timing_decorator
+    def aggregate_factors(self, start_date, end_date, factors=None, save_to_mysql=True):
+        """
+        因子汇总：把缓存中的各【单因子】得分合并成全市场宽表，写入 dwd_factor_summary。
 
         处理流程：
         1) 【骨架】从 ods_stock_code_daily_insight（每日已上市股票码表，含 stock_name）取
-           start_date~end_date 的每日股票池——避免用单日静态名单（stocks_df）造成的
-           次新股幽灵行/退市股缺失；
+           start_date~end_date 的每日股票池——避免用单日静态名单造成的次新股幽灵行/退市股缺失；
         2) 【约定式合并】每个因子 DataFrame 遵守"3 列约定"（ymd, stock_code, 唯一得分列），
            逐因子 left join 到骨架，无手工列映射——新增因子无需改动本函数；
-           合并后得分列保持 NaN（区分"未满足/无数据"与"0 分"），composite 算完再统一填 0；
-        3) 【加权 composite】composite = Σ(w_f × score_f) / Σ(w_f)，两种缺失语义：
-            - zero_fill_factors（默认含 'shrink_down'）：门槛型因子，未出现在输出中
-              表示"未双满足"，缺失按 0 分计且权重照算（拉低 composite）；
-            - 其余因子：缺失表示"数据未知"（如股东数未披露），不计分也不计权重，
-              权重在同日有效因子间重新分配（不惩罚信息缺失）；
-        4) 【signal_level】由 composite 派生（A≥80/B≥60/C≥40/D≥20/E<20），
-           本列唯一写入方，语义为"综合分等级"；
-        5) 【落库】写入 dwd_factor_summary（merge_on ymd+stock_code，INSERT IGNORE 幂等）。
+           合并后得分列保持 NaN（区分"未满足/无数据"与"0 分"），落库前统一填 0；
+        3) 【落库】写入 dwd_factor_summary（merge_on ymd+stock_code，INSERT IGNORE 幂等）。
 
         参数：
-            weights: dict，如 {'zt': 0.3, 'pb': 0.2, 'shareholder': 0.2,
-                                'volume_shrink': 0.15, 'price_shrink': 0.1, 'shrink_down': 0.05}；
-                     None 表示对参与因子等权；weights 中未缓存的因子自动剔除并告警；
             factors: None 表示用缓存中全部因子；也可传名单只汇总指定因子；
-            zero_fill_factors: 缺失按 0 且权重照算的门槛型因子名单；
             save_to_mysql: False 时仅返回 DataFrame 便于调试，不写库。
         返回：
-            summary_df（骨架列 + 各因子得分列 + composite_score + signal_level）
+            summary_df（骨架列 + 各因子得分列）
         """
         try:
             # ========== 1. 骨架：每日已上市股票 ==========
@@ -4836,9 +5318,9 @@ class FactorLibrary:
                 logger.warning("缓存中没有可用因子，请先运行各因子函数")
                 return pd.DataFrame()
 
-            # ========== 3. 约定式合并各因子（向量化，无逐行循环） ==========
+            # ========== 3. 约定式合并各因子 ==========
             summary_df = skeleton.copy()
-            score_cols = {}  # 因子名 → 得分列名
+            score_cols = {}
             for name, df in available.items():
                 cols = [c for c in df.columns if c not in ('ymd', 'stock_code')]
                 if len(cols) != 1:
@@ -4854,50 +5336,15 @@ class FactorLibrary:
                 logger.warning("没有因子成功合并")
                 return pd.DataFrame()
 
-            # ========== 4. 加权 composite（区分两种缺失语义） ==========
-            if weights is None:
-                weights = {name: 1.0 for name in score_cols}  # 等权
-            use_weights = {k: w for k, w in weights.items() if k in score_cols}
-            skipped = set(weights) - set(use_weights)
-            if skipped:
-                logger.warning(f"以下因子未在缓存中，已剔除出合成: {skipped}")
-
-            contrib = pd.Series(0.0, index=summary_df.index)
-            wsum = pd.Series(0.0, index=summary_df.index)
-            for name, w in use_weights.items():
-                col = score_cols[name]
-                valid = summary_df[col].notna()
-                vals = summary_df[col].astype(float).fillna(0)
-                if name in zero_fill_factors:
-                    # 门槛型：缺失=未满足=0 分，权重照算（拉低总分）
-                    contrib += w * vals
-                    wsum += w
-                else:
-                    # 信息型：缺失=未知，权重在同日有效因子间重分配（不惩罚）
-                    contrib += w * vals * valid
-                    wsum += w * valid
-
-            summary_df['composite_score'] = (contrib / wsum.replace(0, np.nan)).clip(0, 100).round(2)
-            summary_df['composite_score'] = summary_df['composite_score'].fillna(0)
-
-            # ========== 5. signal_level：由 composite 派生（唯一写入方） ==========
-            summary_df['signal_level'] = pd.cut(
-                summary_df['composite_score'],
-                bins=[-1, 20, 40, 60, 80, 100],
-                labels=['E', 'D', 'C', 'B', 'A']
-            ).astype(str)
-
-            # ========== 6. 落库：得分列填 0 + 日期转 YYYY-MM-DD ==========
+            # ========== 4. 落库：得分列填 0 + 日期转 YYYY-MM-DD ==========
             for col in score_cols.values():
                 summary_df[col] = summary_df[col].fillna(0)
             summary_df['ymd'] = pd.to_datetime(summary_df['ymd'], format='%Y%m%d').dt.strftime('%Y-%m-%d')
 
-            logger.info(f"因子汇总完成：共{len(summary_df)}条，合成因子及权重: {use_weights}")
+            logger.info(f"因子汇总完成：共{len(summary_df)}条，因子列: {list(score_cols.values())}")
 
             if save_to_mysql:
-                out_cols = (['ymd', 'stock_code', 'stock_name']
-                            + list(score_cols.values())
-                            + ['composite_score', 'signal_level'])
+                out_cols = ['ymd', 'stock_code', 'stock_name'] + list(score_cols.values())
                 Mysql_Utils.data_from_dataframe_to_mysql(
                     user=self.user, password=self.password, host=self.host, database=self.database,
                     df=summary_df[out_cols],
@@ -4914,10 +5361,101 @@ class FactorLibrary:
             logger.error(traceback.format_exc())
             return pd.DataFrame()
 
+    @timing_decorator
+    def compose_composite(self, start_date, end_date, weights,
+                          zero_fill_factors=(),
+                          weights_version='w_default', save_to_mysql=True):
+        """
+        合成composite：从 dwd_factor_summary 读单因子得分，按指定权重加权。
+
+        与 aggregate_factors（计算+合并一体）的区别：
+        - 本函数只做"合成"，单因子得分必须已落库，秒级完成
+        - 换权重只需重跑本函数，不需要重算任何因子得分
+        - 结果写入 mart_composite_daily（带 weights_version），同一因子得分可并存多套权重方案
+
+        参数：
+            weights: dict，如 {'pb': 0.3, 'shareholder': 0.3, 'zt': -0.15, ...}
+            zero_fill_factors: 缺失按0且权重照算的门槛型因子名单（默认空，combo已改为派生）
+            weights_version: 权重方案标识，用于追溯和对比
+            save_to_mysql: False 时仅返回 DataFrame 便于调试
+        返回：
+            composite_df（ymd, stock_code, composite_score, signal_level, weights_version）
+        """
+        try:
+            # 读骨架+全部单因子得分
+            score_df = Mysql_Utils.data_from_mysql_to_dataframe(
+                user=self.user, password=self.password, host=self.host, database=self.database,
+                table_name='dwd_factor_summary',
+                start_date=start_date, end_date=end_date
+            )
+            if score_df.empty:
+                logger.warning("dwd_factor_summary 无数据")
+                return pd.DataFrame()
+
+            score_df['ymd'] = pd.to_datetime(score_df['ymd']).dt.strftime('%Y%m%d')
+
+            # 派生因子：缩量+连阴软合成（几何平均，替代已退役的硬门槛 combo）
+            vol_col, price_col = 'volume_shrink_score', 'price_shrink_score'
+            if vol_col in score_df.columns and price_col in score_df.columns:
+                vol = score_df[vol_col].astype(float).fillna(0)
+                price = score_df[price_col].astype(float).fillna(0)
+                score_df['shrink_down_score'] = np.sqrt(vol * price).round(2)
+                logger.info("已派生 shrink_down_score（几何平均软合成）")
+
+            # weights 的 key 映射到得分列名
+            contrib = pd.Series(0.0, index=score_df.index)
+            wsum = pd.Series(0.0, index=score_df.index)
+            used = {}
+
+            for name, w in weights.items():
+                col = f"{name}_score" if not name.endswith('_score') else name
+                if col not in score_df.columns:
+                    logger.warning(f"因子 {name}（列{col}）不在 dwd_factor_summary，已跳过")
+                    continue
+                used[name] = w
+                valid = score_df[col].notna() & (score_df[col] > 0)
+                vals = score_df[col].astype(float).fillna(0)
+                if name in zero_fill_factors:
+                    contrib += w * vals
+                    wsum += w
+                else:
+                    contrib += w * vals * valid
+                    wsum += w * valid
+
+            score_df['composite_score'] = (contrib / wsum.replace(0, np.nan)).clip(0, 100).round(2)
+            score_df['composite_score'] = score_df['composite_score'].fillna(0)
+            score_df['signal_level'] = pd.cut(
+                score_df['composite_score'],
+                bins=[-1, 20, 40, 60, 80, 100],
+                labels=['E', 'D', 'C', 'B', 'A']
+            ).astype(str)
+            score_df['weights_version'] = weights_version
+
+            out = score_df[['ymd', 'stock_code', 'composite_score', 'signal_level', 'weights_version']].copy()
+            out['ymd'] = pd.to_datetime(out['ymd'], format='%Y%m%d').dt.strftime('%Y-%m-%d')
+
+            logger.info(f"composite合成完成：版本 {weights_version}，权重 {used}")
+
+            if save_to_mysql:
+                Mysql_Utils.data_from_dataframe_to_mysql(
+                    user=self.user, password=self.password, host=self.host, database=self.database,
+                    df=out, table_name='mart_composite_daily',
+                    merge_on=['ymd', 'stock_code', 'weights_version']
+                )
+                logger.info(f"已保存到 mart_composite_daily")
+
+            return out
+
+        except Exception as e:
+            logger.error(f"composite合成失败：{str(e)}")
+            import traceback
+            logger.error(traceback.format_exc())
+            return pd.DataFrame()
+
 
     @script_run(script_name="factor_library.py")
     def setup(self):
-
+        """每日跑批：计算单因子 + 合成composite（生产权重版本）"""
         start = DateUtility.next_day(-5)
         end = DateUtility.today()
 
@@ -4931,21 +5469,83 @@ class FactorLibrary:
         self.shareholder_factor_score(start_date=start, end_date=end)
 
         #  成交量缩量 因子计算
-        self.volume_shrink_factor(start_date=start, end_date=end)  # 连续缩量
+        self.volume_shrink_factor(start_date=start, end_date=end)
 
         #  日K连续阴线 因子计算
-        self.price_shrink_factor(start_date=start, end_date=end)  # 连续阴线
+        self.price_shrink_factor(start_date=start, end_date=end)
 
-        #  缩量且连阴线 因子计算
-        self.shrink_down_combo_factor(start_date=start, end_date=end)  # 连续阴线
+        #  筹码分布 因子计算
+        self.chip_concentration_score(start_date=start, end_date=end)
+        self.chip_low_position_score(start_date=start, end_date=end)
+        self.chip_gather_trend_score(start_date=start, end_date=end)
 
-        #  因子汇总
+        #  因子汇总（只合并单因子，不合成composite）
         self.aggregate_factors(start_date=start, end_date=end)
+
+        #  composite 合成（当前生产权重）
+        self.compose_composite(
+            start_date=start, end_date=end,
+            weights={
+                'pb': 0.30,
+                'shareholder': 0.30,
+                'zt': -0.15,
+                'volume_shrink': 0.10,
+                'price_shrink': 0.10,
+                'shrink_down': 0.05,
+                'chip_concentration': 0.00,  # 等IC检验后再调
+                'chip_low_position': 0.00,
+                'chip_gather_trend': 0.00,
+            },
+            weights_version='w_v1'
+        )
 
 
 if __name__ == '__main__':
     factorlib = FactorLibrary()
     factorlib.setup()
+
+
+```
+
+--------------------------------------------------------------------------------
+## strategy\runer_once.py
+
+```python
+# 写个临时脚本 backfill_factors.py
+from strategy.factor_library import FactorLibrary
+from CommonProperties.DateUtility import DateUtility
+
+if __name__ == '__main__':
+    factor_lib = FactorLibrary()
+
+    # 按月分段回填，避免内存溢出
+    months = [
+        ('20260101', '20260131'),
+        ('20260201', '20260228'),
+        ('20260301', '20260331'),
+        ('20260401', '20260430'),
+        ('20260501', '20260531'),
+        ('20260601', '20260630'),
+        ('20260701', '20260731'),
+        ('20260801', '20260831'),
+        ('20260901', '20260930'),
+        ('20261001', '20261031'),
+        ('20261101', '20261125'),
+    ]
+
+    for start, end in months:
+        print(f"回填 {start} ~ {end}")
+        factor_lib.pb_factor_score(start_date=start, end_date=end)
+        factor_lib.zt_factor_score(start_date=start, end_date=end)
+        factor_lib.shareholder_factor_score(start_date=start, end_date=end)
+        factor_lib.volume_shrink_factor(start_date=start, end_date=end)
+        factor_lib.price_shrink_factor(start_date=start, end_date=end)
+        factor_lib.chip_concentration_score(start_date=start, end_date=end)
+        factor_lib.chip_low_position_score(start_date=start, end_date=end)
+        factor_lib.chip_gather_trend_score(start_date=start, end_date=end)
+        factor_lib.aggregate_factors(start_date=start, end_date=end)
+        factor_lib.cached_factors.clear()  # 清缓存，释放内存
+
 
 
 ```

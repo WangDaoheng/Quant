@@ -1,5 +1,6 @@
 # strategy/analyze_factor_ic.py
-# 因子IC检验：单因子 + 各版本composite统一对比
+# 因子IC检验：单因子(dwd_factor_summary) + 各版本composite(mart_composite_daily) 统一对比
+# 输出：控制台对比报告 + mart_factor_ic_daily（INSERT IGNORE 幂等，可重复跑补齐缺口）
 import pandas as pd
 import numpy as np
 from scipy import stats
@@ -12,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 class FactorICAnalyzer:
-    """因子IC检验：单因子 + 各版本composite统一对比"""
+    """因子IC检验：计算每日RankIC（Spearman），单因子与composite各权重版本统一对比"""
 
     def __init__(self):
         self.user = base_properties.origin_mysql_user
@@ -22,7 +23,7 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def load_factor_scores(self, start_date, end_date):
-        """加载单因子得分（dwd_factor_summary）"""
+        """加载单因子得分（dwd_factor_summary，自动识别所有 *_score 列）"""
         logger.info(f"加载单因子得分: {start_date} ~ {end_date}")
 
         df = Mysql_Utils.data_from_mysql_to_dataframe(
@@ -41,7 +42,7 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def load_composite_scores(self, start_date, end_date):
-        """加载各版本composite得分（mart_composite_daily）"""
+        """加载各版本composite得分（mart_composite_daily，按 weights_version 区分）"""
         logger.info(f"加载composite得分: {start_date} ~ {end_date}")
 
         df = Mysql_Utils.data_from_mysql_to_dataframe(
@@ -60,9 +61,10 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def load_future_returns(self, start_date, end_date, horizons=(1, 3, 5)):
-        """加载未来N日收益"""
+        """加载收盘价并计算未来N日收益（百分比）"""
         logger.info(f"加载行情数据: {start_date} ~ {end_date}")
 
+        # 多取数据用于计算未来收益（自然日近似，够覆盖）
         end_dt = pd.to_datetime(end_date) + pd.Timedelta(days=max(horizons) * 2 + 10)
         end_date_extended = end_dt.strftime('%Y%m%d')
 
@@ -80,6 +82,7 @@ class FactorICAnalyzer:
         kline_df['ymd'] = pd.to_datetime(kline_df['ymd']).dt.strftime('%Y%m%d')
         kline_df = kline_df.sort_values(['stock_code', 'ymd'])
 
+        # 未来N日收益：按股票分组，向后shift(-h)
         for h in horizons:
             kline_df[f'ret_{h}d'] = kline_df.groupby('stock_code')['close'].transform(
                 lambda x: x.shift(-h) / x - 1
@@ -89,7 +92,7 @@ class FactorICAnalyzer:
         return kline_df[['ymd', 'stock_code'] + [f'ret_{h}d' for h in horizons]]
 
     def _calc_daily_ic(self, score_df, return_df, score_col, horizons=(1, 3, 5)):
-        """通用：对某得分列按日算IC"""
+        """通用：对某得分列，按交易日分组计算Spearman RankIC"""
         merged = score_df[['ymd', 'stock_code', score_col]].merge(
             return_df, on=['ymd', 'stock_code'], how='inner'
         )
@@ -105,7 +108,8 @@ class FactorICAnalyzer:
                     continue
                 ic, _ = stats.spearmanr(valid[score_col], valid[ret_col])
                 ic_records.append({
-                    'ymd': ymd, 'horizon': h,
+                    'ymd': ymd,
+                    'horizon': h,
                     'ic_value': round(ic, 4),
                     'stock_count': len(valid)
                 })
@@ -113,10 +117,10 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def calculate_all_ic(self, factor_df, composite_df, return_df, horizons=(1, 3, 5)):
-        """计算所有IC：单因子 + 各版本composite"""
+        """计算全部IC：单因子 + 各版本composite"""
         all_ic = []
 
-        # 1. 单因子 IC
+        # 1. 单因子 IC（自动识别所有 *_score 列，无需因新增因子改代码）
         if factor_df is not None:
             factor_cols = [c for c in factor_df.columns if c.endswith('_score')]
             logger.info(f"识别到单因子列: {factor_cols}")
@@ -129,7 +133,7 @@ class FactorICAnalyzer:
                     ic_df['factor_type'] = 'single'
                     all_ic.append(ic_df)
 
-        # 2. composite IC（按版本）
+        # 2. composite IC（按 weights_version 逐版本计算）
         if composite_df is not None:
             for version in composite_df['weights_version'].unique():
                 version_df = composite_df[composite_df['weights_version'] == version]
@@ -149,7 +153,7 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def save_to_mysql(self, ic_df):
-        """保存IC结果"""
+        """保存IC结果到 mart_factor_ic_daily（INSERT IGNORE 幂等）"""
         if ic_df.empty:
             logger.warning("无IC数据可保存")
             return
@@ -163,14 +167,14 @@ class FactorICAnalyzer:
             table_name='mart_factor_ic_daily',
             merge_on=['ymd', 'factor_name', 'factor_type', 'horizon']
         )
-        logger.info(f"已保存 {len(out_df)} 条IC记录")
+        logger.info(f"已保存 {len(out_df)} 条IC记录到 mart_factor_ic_daily")
 
     @timing_decorator
     def print_report(self, ic_df):
-        """打印对比报告"""
-        print("\n" + "=" * 75)
-        print("因子IC检验报告（单因子 vs 各版本composite）")
-        print("=" * 75)
+        """打印对比报告：单因子 与 composite各版本"""
+        print("\n" + "=" * 80)
+        print("因子IC检验报告（单因子 vs composite各权重版本）")
+        print("=" * 80)
 
         for ftype in ['single', 'composite']:
             subset = ic_df[ic_df['factor_type'] == ftype]
@@ -179,9 +183,9 @@ class FactorICAnalyzer:
 
             title = "【单因子】" if ftype == 'single' else "【composite（按权重版本）】"
             print(f"\n{title}")
-            print("-" * 75)
-            print(f"{'因子名':<25}{'周期':<6}{'IC均值':<10}{'ICIR':<10}{'IC>0占比':<12}{'样本'}")
-            print("-" * 75)
+            print("-" * 80)
+            print(f"{'因子名':<28}{'周期':<6}{'IC均值':<10}{'ICIR':<10}{'IC>0占比':<12}{'样本'}")
+            print("-" * 80)
 
             for fname in subset['factor_name'].unique():
                 fdata = subset[subset['factor_name'] == fname]
@@ -193,43 +197,52 @@ class FactorICAnalyzer:
                     icir = ic_mean / ic_std if ic_std > 0 else 0
                     pos = (sub > 0).mean() * 100
 
+                    # 评级：综合IC强度与稳定性
                     if abs(ic_mean) > 0.03 and icir > 0.3:
-                        rating = "✅"
+                        rating = "✅优秀"
                     elif abs(ic_mean) > 0.02 and icir > 0.2:
-                        rating = "🟡"
+                        rating = "🟡良好"
                     elif abs(ic_mean) > 0.01:
-                        rating = "🟠"
+                        rating = "🟠一般"
                     else:
-                        rating = "🔴"
+                        rating = "🔴无效"
 
                     name_display = fname if h == 1 else ''
-                    print(f"{name_display:<25}{h}日    {ic_mean:<10.4f}{icir:<10.4f}{pos:<12.0f}%{len(sub)}  {rating}")
+                    print(f"{name_display:<28}{h}日    {ic_mean:<10.4f}{icir:<10.4f}"
+                          f"{pos:<12.0f}% {len(sub)}  {rating}")
 
-        print("\n" + "=" * 75)
+        print("\n" + "=" * 80)
 
     @script_run(script_name="analyze_factor_ic.py")
     def run(self, start_date, end_date, save_to_mysql=True):
-        """主流程"""
+        """主流程：加载数据 → 计算IC → 打印报告 → 落库"""
         logger.info("开始因子IC检验")
 
+        # 1. 加载单因子得分
         factor_df = self.load_factor_scores(start_date, end_date)
+
+        # 2. 加载各版本composite
         composite_df = self.load_composite_scores(start_date, end_date)
 
         if factor_df is None and composite_df is None:
             logger.error("无数据可分析")
             return None
 
+        # 3. 加载未来收益
         return_df = self.load_future_returns(start_date, end_date)
         if return_df is None:
             return None
 
+        # 4. 计算全部IC
         ic_df = self.calculate_all_ic(factor_df, composite_df, return_df)
         if ic_df is None or ic_df.empty:
             logger.error("IC计算失败")
             return None
 
+        # 5. 打印报告
         self.print_report(ic_df)
 
+        # 6. 落库
         if save_to_mysql:
             self.save_to_mysql(ic_df)
 
@@ -243,7 +256,7 @@ if __name__ == '__main__':
     set_config.setup_logging_config()
 
     end_date = DateUtility.today()
-    start_date = DateUtility.first_day_of_month(-10)
+    start_date = DateUtility.first_day_of_month(-11)  # 全年（2026-01-01 ~ 今天）
 
     analyzer = FactorICAnalyzer()
     ic_df = analyzer.run(start_date, end_date, save_to_mysql=True)

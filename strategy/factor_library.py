@@ -1301,17 +1301,11 @@ class FactorLibrary:
         self.compose_composite(
             start_date=start, end_date=end,
             weights={
-                'pb': 0.30,
-                'shareholder': 0.30,
-                'zt': -0.15,
-                'volume_shrink': 0.10,
-                'price_shrink': 0.10,
-                'shrink_down': 0.05,
-                'chip_concentration': 0.00,  # 等IC检验后再调
-                'chip_low_position': 0.00,
-                'chip_gather_trend': 0.00,
+                'pb': 0.25, 'shareholder': 0.25, 'chip_low_position': 0.15,
+                'volume_shrink': 0.15, 'zt': -0.10,
+                'price_shrink': 0.05, 'chip_concentration': 0.05,
             },
-            weights_version='w_v1'
+            weights_version='w_v2a'
         )
 
 
