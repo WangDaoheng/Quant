@@ -1092,23 +1092,37 @@ class FactorLibrary:
             return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_gather_trend_score'])
 
     @timing_decorator
+    def derive_shrink_down_score(self, summary_df):
+        """
+        派生缩量阴线合成得分（几何平均软合成）
+        从 volume_shrink_score 和 price_shrink_score 派生，替代已退役的硬门槛 combo
+        逻辑：√(vol × price)，单边满足给半分，双不满足为0
+        """
+        vol_col, price_col = 'volume_shrink_score', 'price_shrink_score'
+
+        if vol_col not in summary_df.columns or price_col not in summary_df.columns:
+            logger.warning("缺少 volume_shrink_score 或 price_shrink_score，跳过 shrink_down 派生")
+            summary_df['shrink_down_score'] = 0.0
+            return summary_df
+
+        vol = summary_df[vol_col].astype(float).fillna(0)
+        price = summary_df[price_col].astype(float).fillna(0)
+        summary_df['shrink_down_score'] = np.sqrt(vol * price).round(2)
+
+        logger.info(f"已派生 shrink_down_score：非零记录 {int((summary_df['shrink_down_score'] > 0).sum())} 条")
+        return summary_df
+
+
+    @timing_decorator
     def aggregate_factors(self, start_date, end_date, factors=None, save_to_mysql=True):
         """
-        因子汇总：把缓存中的各【单因子】得分合并成全市场宽表，写入 dwd_factor_summary。
+        因子汇总：把缓存中的各因子得分合并成全市场宽表，写入 dwd_factor_summary。
 
         处理流程：
-        1) 【骨架】从 ods_stock_code_daily_insight（每日已上市股票码表，含 stock_name）取
-           start_date~end_date 的每日股票池——避免用单日静态名单造成的次新股幽灵行/退市股缺失；
-        2) 【约定式合并】每个因子 DataFrame 遵守"3 列约定"（ymd, stock_code, 唯一得分列），
-           逐因子 left join 到骨架，无手工列映射——新增因子无需改动本函数；
-           合并后得分列保持 NaN（区分"未满足/无数据"与"0 分"），落库前统一填 0；
-        3) 【落库】写入 dwd_factor_summary（merge_on ymd+stock_code，INSERT IGNORE 幂等）。
-
-        参数：
-            factors: None 表示用缓存中全部因子；也可传名单只汇总指定因子；
-            save_to_mysql: False 时仅返回 DataFrame 便于调试，不写库。
-        返回：
-            summary_df（骨架列 + 各因子得分列）
+        1) 【骨架】从 ods_stock_code_daily_insight 取每日股票池；
+        2) 【约定式合并】各因子 DataFrame 按 (ymd, stock_code) left join；
+        3) 【派生合成】调用 derive_shrink_down_score 生成 shrink_down_score（软合成，落表）；
+        4) 【落库】写入 dwd_factor_summary（INSERT IGNORE 幂等）。
         """
         try:
             # ========== 1. 骨架：每日已上市股票 ==========
@@ -1151,7 +1165,11 @@ class FactorLibrary:
                 logger.warning("没有因子成功合并")
                 return pd.DataFrame()
 
-            # ========== 4. 落库：得分列填 0 + 日期转 YYYY-MM-DD ==========
+            # ========== 4. 派生 shrink_down_score（软合成，落表） ==========
+            summary_df = self.derive_shrink_down_score(summary_df)
+            score_cols['shrink_down'] = 'shrink_down_score'
+
+            # ========== 5. 落库：得分列填 0 + 日期转 YYYY-MM-DD ==========
             for col in score_cols.values():
                 summary_df[col] = summary_df[col].fillna(0)
             summary_df['ymd'] = pd.to_datetime(summary_df['ymd'], format='%Y%m%d').dt.strftime('%Y-%m-%d')
@@ -1176,12 +1194,13 @@ class FactorLibrary:
             logger.error(traceback.format_exc())
             return pd.DataFrame()
 
+
     @timing_decorator
     def compose_composite(self, start_date, end_date, weights,
                           zero_fill_factors=(),
                           weights_version='w_default', save_to_mysql=True):
         """
-        合成composite：从 dwd_factor_summary 读单因子得分，按指定权重加权。
+        合成composite：从 dwd_factor_summary 读单因子得分（含 shrink_down_score），按指定权重加权。
 
         与 aggregate_factors（计算+合并一体）的区别：
         - 本函数只做"合成"，单因子得分必须已落库，秒级完成
@@ -1189,15 +1208,16 @@ class FactorLibrary:
         - 结果写入 mart_composite_daily（带 weights_version），同一因子得分可并存多套权重方案
 
         参数：
-            weights: dict，如 {'pb': 0.3, 'shareholder': 0.3, 'zt': -0.15, ...}
-            zero_fill_factors: 缺失按0且权重照算的门槛型因子名单（默认空，combo已改为派生）
+            weights: dict，如 {'pb': 0.25, 'shareholder': 0.25, 'shrink_down': 0.05, ...}
+                     注意：shrink_down 现在直接读表里的 shrink_down_score 列，不再内存派生
+            zero_fill_factors: 缺失按0且权重照算的门槛型因子名单（默认空）
             weights_version: 权重方案标识，用于追溯和对比
             save_to_mysql: False 时仅返回 DataFrame 便于调试
         返回：
             composite_df（ymd, stock_code, composite_score, signal_level, weights_version）
         """
         try:
-            # 读骨架+全部单因子得分
+            # 读骨架+全部单因子得分（含 shrink_down_score）
             score_df = Mysql_Utils.data_from_mysql_to_dataframe(
                 user=self.user, password=self.password, host=self.host, database=self.database,
                 table_name='dwd_factor_summary',
@@ -1209,13 +1229,7 @@ class FactorLibrary:
 
             score_df['ymd'] = pd.to_datetime(score_df['ymd']).dt.strftime('%Y%m%d')
 
-            # 派生因子：缩量+连阴软合成（几何平均，替代已退役的硬门槛 combo）
-            vol_col, price_col = 'volume_shrink_score', 'price_shrink_score'
-            if vol_col in score_df.columns and price_col in score_df.columns:
-                vol = score_df[vol_col].astype(float).fillna(0)
-                price = score_df[price_col].astype(float).fillna(0)
-                score_df['shrink_down_score'] = np.sqrt(vol * price).round(2)
-                logger.info("已派生 shrink_down_score（几何平均软合成）")
+            # 注意：不再这里派生 shrink_down_score，它已由 aggregate_factors 落表
 
             # weights 的 key 映射到得分列名
             contrib = pd.Series(0.0, index=score_df.index)
@@ -1304,6 +1318,7 @@ class FactorLibrary:
                 'pb': 0.25, 'shareholder': 0.25, 'chip_low_position': 0.15,
                 'volume_shrink': 0.15, 'zt': -0.10,
                 'price_shrink': 0.05, 'chip_concentration': 0.05,
+                'shrink_down': 0.05
             },
             weights_version='w_v2a'
         )

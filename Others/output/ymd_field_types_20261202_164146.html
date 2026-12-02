@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ymd 字段类型检查报告 - 2026-12-02 16:41:51</title>
+  <style>
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: #f5f7fa; color: #333; line-height: 1.6; }
+
+        .report-header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 40px; text-align: center; }
+        .report-header h1 { font-size: 2.2em; margin-bottom: 15px; }
+        .meta-info { opacity: 0.9; font-size: 0.95em; }
+        .meta-info p { margin: 5px 0; }
+
+        .summary-section { background: white; margin: 20px auto; max-width: 1200px; padding: 30px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .summary-section h2 { color: #667eea; margin-bottom: 20px; }
+        .summary-section h3 { color: #555; margin: 20px 0 10px; }
+        .summary-table { width: 100%; border-collapse: collapse; }
+        .summary-table th { background: #f8f9fa; padding: 12px; text-align: left; font-weight: 600; border-bottom: 2px solid #e9ecef; }
+        .summary-table td { padding: 12px; border-bottom: 1px solid #e9ecef; }
+        .summary-table code { background: #eceff1; padding: 2px 6px; border-radius: 4px; color: #1565c0; }
+
+        .detail-section { background: white; margin: 20px auto; max-width: 1200px; padding: 30px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .detail-section h2 { color: #667eea; margin-bottom: 20px; }
+        .detail-section h3 { color: #555; margin: 25px 0 15px; border-left: 4px solid #667eea; padding-left: 10px; }
+        .detail-section h4 { color: #666; margin: 15px 0 10px; }
+
+        .type-group { margin: 20px 0; padding: 15px; background: #fafbfc; border-radius: 8px; }
+        .type-group h4 { color: #444; }
+        .type-group h4 code { background: #e3f2fd; color: #1565c0; padding: 3px 8px; border-radius: 4px; }
+
+        .detail-table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.9em; }
+        .detail-table th { background: #667eea; color: white; padding: 10px; text-align: left; }
+        .detail-table td { padding: 10px; border-bottom: 1px solid #e9ecef; }
+        .detail-table tr:hover { background: #f8f9fa; }
+        .detail-table .table-name { font-family: 'Courier New', monospace; color: #1565c0; }
+        .detail-table .col-type { font-family: 'Courier New', monospace; color: #6a1b9a; }
+        .detail-table .null-yes { color: #9e9e9e; }
+        .detail-table .null-no { color: #2e7d32; font-weight: 600; }
+        .detail-table .null-default { color: #bdbdbd; }
+        .detail-table .comment { color: #666; font-size: 0.9em; }
+
+        .no-ymd-details { margin: 15px 0; }
+        .no-ymd-details summary { cursor: pointer; padding: 10px; background: #fff3e0; border-radius: 8px; color: #e65100; font-weight: 600; }
+        .no-ymd-details summary:hover { background: #ffe0b2; }
+        .no-ymd-details[open] summary { margin-bottom: 10px; }
+
+        @media (max-width: 768px) {
+            .report-header { padding: 20px; }
+            .report-header h1 { font-size: 1.5em; }
+            .summary-section, .detail-section { margin: 10px; padding: 20px; }
+            .detail-table { font-size: 0.8em; }
+        }
+        
+  </style>
+</head>
+<body>
+  <header class="report-header">
+    <h1>📊 ymd 字段类型检查报告</h1>
+    <div class="meta-info">
+      <p>生成时间: 2026-12-02 16:41:51</p>
+      <p>数据库: quant @ 117.72.162.13</p>
+      <p>总表数: 37</p>
+    </div>
+  </header>
+  <div class="summary-section">
+    <h2>📈 类型统计概览</h2>
+    <table class="summary-table">
+      <tr><th>类别</th><th>数量</th><th>占比</th></tr>
+      <tr><td>✅ 有 ymd 字段</td><td>35</td><td>94.6%</td></tr>
+      <tr><td>❌ 无 ymd 字段</td><td>2</td><td>5.4%</td></tr>
+    </table>
+    <h3 style="margin-top:20px;">ymd 字段类型分布:</h3>
+    <table class="summary-table">
+      <tr><th>数据类型</th><th>表数量</th><th>占比(有ymd的表)</th></tr>
+      <tr><td><code>date</code></td><td>35</td><td>100.0%</td></tr>
+    </table>
+  </div>
+  <div class="detail-section">
+    <h2>📋 明细列表</h2>
+    <h3>✅ 有 ymd 字段的表（按类型分组）</h3>
+    <div class="type-group">
+      <h4>类型: <code>date</code> (35 张表)</h4>
+      <table class="detail-table">
+        <tr><th>序号</th><th>表名</th><th>完整类型</th><th>可空</th><th>默认值</th><th>注释</th></tr>
+        <tr>
+          <td>1</td>
+          <td class="table-name">dwd_ashare_stock_base_info</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">日期</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td class="table-name">dwd_factor_summary</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td class="table-name">dwd_shareholder_num_daily</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td class="table-name">dwd_shareholder_num_event</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">数据截止日（原始记录日期，如中报为6/30）</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td class="table-name">dwd_stock_a_total_plate</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">日期</td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td class="table-name">dwd_stock_dt_list</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td class="table-name">dwd_stock_technical_indicators</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td class="table-name">dwd_stock_zt_list</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>9</td>
+          <td class="table-name">mart_composite_daily</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>10</td>
+          <td class="table-name">mart_daily_picks</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">选股日期（T日收盘后选出，T+1日可买）</td>
+        </tr>
+        <tr>
+          <td>11</td>
+          <td class="table-name">mart_factor_ic_daily</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>12</td>
+          <td class="table-name">ods_akshare_stock_a_high_low_statistics</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日</td>
+        </tr>
+        <tr>
+          <td>13</td>
+          <td class="table-name">ods_akshare_stock_value_em</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">数据日期</td>
+        </tr>
+        <tr>
+          <td>14</td>
+          <td class="table-name">ods_akshare_stock_yjkb_em</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">公告日期（核心日期维度）</td>
+        </tr>
+        <tr>
+          <td>15</td>
+          <td class="table-name">ods_akshare_stock_yjyg_em</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">公告日期</td>
+        </tr>
+        <tr>
+          <td>16</td>
+          <td class="table-name">ods_akshare_stock_zh_a_gdhs_detail_em</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">股东户数统计截止日（对应核心日期维度）</td>
+        </tr>
+        <tr>
+          <td>17</td>
+          <td class="table-name">ods_astock_industry_detail</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>18</td>
+          <td class="table-name">ods_astock_industry_overview</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>19</td>
+          <td class="table-name">ods_exchange_dxy_vantage</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>20</td>
+          <td class="table-name">ods_exchange_rate_vantage_detail</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>21</td>
+          <td class="table-name">ods_future_inside_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>22</td>
+          <td class="table-name">ods_index_a_share_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>23</td>
+          <td class="table-name">ods_shareholder_num</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>24</td>
+          <td class="table-name">ods_stock_chouma_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日</td>
+        </tr>
+        <tr>
+          <td>25</td>
+          <td class="table-name">ods_stock_code_daily_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>26</td>
+          <td class="table-name">ods_stock_exchange_market</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">日期</td>
+        </tr>
+        <tr>
+          <td>27</td>
+          <td class="table-name">ods_stock_kline_daily_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>28</td>
+          <td class="table-name">ods_stock_kline_daily_ts</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>29</td>
+          <td class="table-name">ods_stock_limit_summary_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">日期</td>
+        </tr>
+        <tr>
+          <td>30</td>
+          <td class="table-name">ods_stock_plate_redbook</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">日期</td>
+        </tr>
+        <tr>
+          <td>31</td>
+          <td class="table-name">ods_trading_days_insight</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+        <tr>
+          <td>32</td>
+          <td class="table-name">ods_tushare_board_concept_name_ths</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">数据日期（核心日期维度，适配量化数据统一归档）</td>
+        </tr>
+        <tr>
+          <td>33</td>
+          <td class="table-name">ods_tushare_stock_board_concept_index_ths</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">数据日期（核心日期维度，用于归档和跨表关联）</td>
+        </tr>
+        <tr>
+          <td>34</td>
+          <td class="table-name">ods_tushare_stock_board_concept_maps_ths</td>
+          <td class="col-type">date</td>
+          <td class="null-yes">YES</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">数据日期（核心日期维度，用于归档和跨表关联）</td>
+        </tr>
+        <tr>
+          <td>35</td>
+          <td class="table-name">ods_us_stock_daily_vantage</td>
+          <td class="col-type">date</td>
+          <td class="null-no">NO</td>
+          <td><em class="null-default">NULL</em></td>
+          <td class="comment">交易日期</td>
+        </tr>
+      </table>
+    </div>
+    <h3>❌ 无 ymd 字段的表（2 张）</h3>
+    <details class="no-ymd-details">
+      <summary>点击展开查看</summary>
+      <table class="detail-table">
+        <tr><th>序号</th><th>表名</th></tr>
+        <tr><td>1</td><td class="table-name">mart_composite_weights</td></tr>
+        <tr><td>2</td><td class="table-name">ods_tushare_holdernumber</td></tr>
+      </table>
+    </details>
+  </div>
+</body>
+</html>
