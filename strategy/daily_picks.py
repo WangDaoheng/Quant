@@ -213,5 +213,5 @@ if __name__ == '__main__':
     # generator.run()
 
     # 或指定范围：
-    generator.run(start_date='20261101', end_date='20261130')
+    generator.run(start_date='20261101', end_date='20261201')
     # generator.run(start_date='20261126', strategies=['shrink_down'])
