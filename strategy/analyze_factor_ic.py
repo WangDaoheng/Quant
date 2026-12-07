@@ -214,7 +214,7 @@ class FactorICAnalyzer:
         print("\n" + "=" * 80)
 
     @script_run(script_name="analyze_factor_ic.py")
-    def run(self, start_date, end_date, save_to_mysql=True):
+    def setup(self, start_date, end_date, save_to_mysql=True):
         """主流程：加载数据 → 计算IC → 打印报告 → 落库"""
         logger.info("开始因子IC检验")
 
@@ -259,7 +259,7 @@ if __name__ == '__main__':
     start_date = DateUtility.first_day_of_month(-11)  # 全年（2026-01-01 ~ 今天）
 
     analyzer = FactorICAnalyzer()
-    ic_df = analyzer.run(start_date, end_date, save_to_mysql=True)
+    ic_df = analyzer.setup(start_date, end_date, save_to_mysql=True)
 
     if ic_df is not None:
         ic_df.to_csv('factor_ic_analysis.csv', index=False, encoding='utf-8-sig')

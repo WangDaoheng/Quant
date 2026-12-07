@@ -1,5 +1,5 @@
 # 量化工程V1.0 代码梳理文档
-*生成时间: 2026-11-27 21:51:18*
+*生成时间: 2026-12-06 22:14:28*
 *选中的目录: backtest, CommonProperties, dashboard, strategy*
 *特殊包含: datas_prepare/C00_SQL 目录（无论是否选中）*
 
@@ -12,7 +12,7 @@
 - 有效目录数: 7
 
 # Quant 项目目录结构
-*生成时间: 2026-11-27 21:51:18*
+*生成时间: 2026-12-06 22:14:28*
 *选中的目录: backtest, CommonProperties, dashboard, strategy*
 *特殊包含: datas_prepare/C00_SQL 目录（无论是否选中）*
 
@@ -45,8 +45,8 @@
     📁 strategy/
         📄 __init__.py
         📄 analyze_factor_ic.py
+        📄 daily_picks.py
         📄 factor_library.py
-        📄 runer_once.py
         📄 strategy_engine.py
 
 # 项目代码内容
@@ -3924,7 +3924,8 @@ __all__ = ['FactorLibrary']
 
 ```python
 # strategy/analyze_factor_ic.py
-# 因子IC检验：单因子 + 各版本composite统一对比
+# 因子IC检验：单因子(dwd_factor_summary) + 各版本composite(mart_composite_daily) 统一对比
+# 输出：控制台对比报告 + mart_factor_ic_daily（INSERT IGNORE 幂等，可重复跑补齐缺口）
 import pandas as pd
 import numpy as np
 from scipy import stats
@@ -3937,7 +3938,7 @@ logger = logging.getLogger(__name__)
 
 
 class FactorICAnalyzer:
-    """因子IC检验：单因子 + 各版本composite统一对比"""
+    """因子IC检验：计算每日RankIC（Spearman），单因子与composite各权重版本统一对比"""
 
     def __init__(self):
         self.user = base_properties.origin_mysql_user
@@ -3947,7 +3948,7 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def load_factor_scores(self, start_date, end_date):
-        """加载单因子得分（dwd_factor_summary）"""
+        """加载单因子得分（dwd_factor_summary，自动识别所有 *_score 列）"""
         logger.info(f"加载单因子得分: {start_date} ~ {end_date}")
 
         df = Mysql_Utils.data_from_mysql_to_dataframe(
@@ -3966,7 +3967,7 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def load_composite_scores(self, start_date, end_date):
-        """加载各版本composite得分（mart_composite_daily）"""
+        """加载各版本composite得分（mart_composite_daily，按 weights_version 区分）"""
         logger.info(f"加载composite得分: {start_date} ~ {end_date}")
 
         df = Mysql_Utils.data_from_mysql_to_dataframe(
@@ -3985,9 +3986,10 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def load_future_returns(self, start_date, end_date, horizons=(1, 3, 5)):
-        """加载未来N日收益"""
+        """加载收盘价并计算未来N日收益（百分比）"""
         logger.info(f"加载行情数据: {start_date} ~ {end_date}")
 
+        # 多取数据用于计算未来收益（自然日近似，够覆盖）
         end_dt = pd.to_datetime(end_date) + pd.Timedelta(days=max(horizons) * 2 + 10)
         end_date_extended = end_dt.strftime('%Y%m%d')
 
@@ -4005,6 +4007,7 @@ class FactorICAnalyzer:
         kline_df['ymd'] = pd.to_datetime(kline_df['ymd']).dt.strftime('%Y%m%d')
         kline_df = kline_df.sort_values(['stock_code', 'ymd'])
 
+        # 未来N日收益：按股票分组，向后shift(-h)
         for h in horizons:
             kline_df[f'ret_{h}d'] = kline_df.groupby('stock_code')['close'].transform(
                 lambda x: x.shift(-h) / x - 1
@@ -4014,7 +4017,7 @@ class FactorICAnalyzer:
         return kline_df[['ymd', 'stock_code'] + [f'ret_{h}d' for h in horizons]]
 
     def _calc_daily_ic(self, score_df, return_df, score_col, horizons=(1, 3, 5)):
-        """通用：对某得分列按日算IC"""
+        """通用：对某得分列，按交易日分组计算Spearman RankIC"""
         merged = score_df[['ymd', 'stock_code', score_col]].merge(
             return_df, on=['ymd', 'stock_code'], how='inner'
         )
@@ -4030,7 +4033,8 @@ class FactorICAnalyzer:
                     continue
                 ic, _ = stats.spearmanr(valid[score_col], valid[ret_col])
                 ic_records.append({
-                    'ymd': ymd, 'horizon': h,
+                    'ymd': ymd,
+                    'horizon': h,
                     'ic_value': round(ic, 4),
                     'stock_count': len(valid)
                 })
@@ -4038,10 +4042,10 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def calculate_all_ic(self, factor_df, composite_df, return_df, horizons=(1, 3, 5)):
-        """计算所有IC：单因子 + 各版本composite"""
+        """计算全部IC：单因子 + 各版本composite"""
         all_ic = []
 
-        # 1. 单因子 IC
+        # 1. 单因子 IC（自动识别所有 *_score 列，无需因新增因子改代码）
         if factor_df is not None:
             factor_cols = [c for c in factor_df.columns if c.endswith('_score')]
             logger.info(f"识别到单因子列: {factor_cols}")
@@ -4054,7 +4058,7 @@ class FactorICAnalyzer:
                     ic_df['factor_type'] = 'single'
                     all_ic.append(ic_df)
 
-        # 2. composite IC（按版本）
+        # 2. composite IC（按 weights_version 逐版本计算）
         if composite_df is not None:
             for version in composite_df['weights_version'].unique():
                 version_df = composite_df[composite_df['weights_version'] == version]
@@ -4074,7 +4078,7 @@ class FactorICAnalyzer:
 
     @timing_decorator
     def save_to_mysql(self, ic_df):
-        """保存IC结果"""
+        """保存IC结果到 mart_factor_ic_daily（INSERT IGNORE 幂等）"""
         if ic_df.empty:
             logger.warning("无IC数据可保存")
             return
@@ -4088,14 +4092,14 @@ class FactorICAnalyzer:
             table_name='mart_factor_ic_daily',
             merge_on=['ymd', 'factor_name', 'factor_type', 'horizon']
         )
-        logger.info(f"已保存 {len(out_df)} 条IC记录")
+        logger.info(f"已保存 {len(out_df)} 条IC记录到 mart_factor_ic_daily")
 
     @timing_decorator
     def print_report(self, ic_df):
-        """打印对比报告"""
-        print("\n" + "=" * 75)
-        print("因子IC检验报告（单因子 vs 各版本composite）")
-        print("=" * 75)
+        """打印对比报告：单因子 与 composite各版本"""
+        print("\n" + "=" * 80)
+        print("因子IC检验报告（单因子 vs composite各权重版本）")
+        print("=" * 80)
 
         for ftype in ['single', 'composite']:
             subset = ic_df[ic_df['factor_type'] == ftype]
@@ -4104,9 +4108,9 @@ class FactorICAnalyzer:
 
             title = "【单因子】" if ftype == 'single' else "【composite（按权重版本）】"
             print(f"\n{title}")
-            print("-" * 75)
-            print(f"{'因子名':<25}{'周期':<6}{'IC均值':<10}{'ICIR':<10}{'IC>0占比':<12}{'样本'}")
-            print("-" * 75)
+            print("-" * 80)
+            print(f"{'因子名':<28}{'周期':<6}{'IC均值':<10}{'ICIR':<10}{'IC>0占比':<12}{'样本'}")
+            print("-" * 80)
 
             for fname in subset['factor_name'].unique():
                 fdata = subset[subset['factor_name'] == fname]
@@ -4118,43 +4122,52 @@ class FactorICAnalyzer:
                     icir = ic_mean / ic_std if ic_std > 0 else 0
                     pos = (sub > 0).mean() * 100
 
+                    # 评级：综合IC强度与稳定性
                     if abs(ic_mean) > 0.03 and icir > 0.3:
-                        rating = "✅"
+                        rating = "✅优秀"
                     elif abs(ic_mean) > 0.02 and icir > 0.2:
-                        rating = "🟡"
+                        rating = "🟡良好"
                     elif abs(ic_mean) > 0.01:
-                        rating = "🟠"
+                        rating = "🟠一般"
                     else:
-                        rating = "🔴"
+                        rating = "🔴无效"
 
                     name_display = fname if h == 1 else ''
-                    print(f"{name_display:<25}{h}日    {ic_mean:<10.4f}{icir:<10.4f}{pos:<12.0f}%{len(sub)}  {rating}")
+                    print(f"{name_display:<28}{h}日    {ic_mean:<10.4f}{icir:<10.4f}"
+                          f"{pos:<12.0f}% {len(sub)}  {rating}")
 
-        print("\n" + "=" * 75)
+        print("\n" + "=" * 80)
 
     @script_run(script_name="analyze_factor_ic.py")
-    def run(self, start_date, end_date, save_to_mysql=True):
-        """主流程"""
+    def setup(self, start_date, end_date, save_to_mysql=True):
+        """主流程：加载数据 → 计算IC → 打印报告 → 落库"""
         logger.info("开始因子IC检验")
 
+        # 1. 加载单因子得分
         factor_df = self.load_factor_scores(start_date, end_date)
+
+        # 2. 加载各版本composite
         composite_df = self.load_composite_scores(start_date, end_date)
 
         if factor_df is None and composite_df is None:
             logger.error("无数据可分析")
             return None
 
+        # 3. 加载未来收益
         return_df = self.load_future_returns(start_date, end_date)
         if return_df is None:
             return None
 
+        # 4. 计算全部IC
         ic_df = self.calculate_all_ic(factor_df, composite_df, return_df)
         if ic_df is None or ic_df.empty:
             logger.error("IC计算失败")
             return None
 
+        # 5. 打印报告
         self.print_report(ic_df)
 
+        # 6. 落库
         if save_to_mysql:
             self.save_to_mysql(ic_df)
 
@@ -4168,15 +4181,283 @@ if __name__ == '__main__':
     set_config.setup_logging_config()
 
     end_date = DateUtility.today()
-    start_date = DateUtility.first_day_of_month(-10)
+    start_date = DateUtility.first_day_of_month(-11)  # 全年（2026-01-01 ~ 今天）
 
     analyzer = FactorICAnalyzer()
-    ic_df = analyzer.run(start_date, end_date, save_to_mysql=True)
+    ic_df = analyzer.setup(start_date, end_date, save_to_mysql=True)
 
     if ic_df is not None:
         ic_df.to_csv('factor_ic_analysis.csv', index=False, encoding='utf-8-sig')
         print("\n详细结果已保存到 factor_ic_analysis.csv")
+```
 
+--------------------------------------------------------------------------------
+## strategy\daily_picks.py
+
+```python
+# strategy/daily_picks.py
+# 每日多策略选股：策略注册表驱动，支持时间范围
+import pandas as pd
+import logging
+from CommonProperties import Mysql_Utils
+import CommonProperties.Base_Properties as base_properties
+from CommonProperties.DateUtility import DateUtility
+from CommonProperties.Base_utils import timing_decorator, script_run
+
+logger = logging.getLogger(__name__)
+
+
+class DailyPicksGenerator:
+    """每日选股器：多策略并行，策略注册表驱动"""
+
+    # ====================================================================
+    # 【调节点1】策略注册表：加新策略 = 在这里加一段配置
+    # source='composite' → 读 mart_composite_daily（生产权重）
+    # source='factor'    → 读 dwd_factor_summary 的 {策略名}_score 列
+    # require_positive=True → 只选得分>0的股票（门槛型因子）
+    # min_signals → require_positive 时，有效信号不足该值当日空仓
+    # ====================================================================
+    STRATEGIES = {
+        'composite': {
+            'source': 'composite',
+            'require_positive': False,
+            'desc': '多因子加权综合（生产权重），日常主力',
+        },
+        'shrink_down': {
+            'source': 'factor',
+            'require_positive': True,
+            'min_signals': 10,
+            'desc': '缩量+阴线软合成，大跌/恐慌日信号密集',
+        },
+        'chip_low_position': {
+            'source': 'factor',
+            'require_positive': False,
+            'desc': '现价贴近筹码密集区下沿，低位反弹画像',
+        },
+        'volume_shrink': {
+            'source': 'factor',
+            'require_positive': True,
+            'min_signals': 30,
+            'desc': '纯连续缩量，最稳单因子(ICIR 0.33)',
+        },
+        'shareholder': {
+            'source': 'factor',
+            'require_positive': False,
+            'desc': '股东数降幅排名，4/8/10月披露季最强',
+        },
+        'pb': {
+            'source': 'factor',
+            'require_positive': True,
+            'min_signals': 100,
+            'desc': '低PB价值，单因子IC最高(0.062)',
+        },
+    }
+
+    # ====================================================================
+    # 【调节点2】每日默认跑哪些策略：日常加减在这里改
+    # ====================================================================
+    DEFAULT_STRATEGIES = ['composite', 'shrink_down', 'chip_low_position']
+
+    def __init__(self):
+        self.user = base_properties.origin_mysql_user
+        self.password = base_properties.origin_mysql_password
+        self.host = base_properties.origin_mysql_host
+        self.database = base_properties.origin_mysql_database
+        self.top_n = 50
+
+    @staticmethod
+    def _fmt_date(ymd):
+        """YYYYMMDD -> YYYY-MM-DD（MySQL DATE 字段查询用）"""
+        if isinstance(ymd, str) and len(ymd) == 8 and ymd.isdigit():
+            return pd.to_datetime(ymd, format='%Y%m%d').strftime('%Y-%m-%d')
+        return ymd
+
+    def get_production_weights_version(self):
+        """从配置表取当前生产权重版本"""
+        df = Mysql_Utils.execute_query(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            sql="SELECT weights_version FROM mart_composite_weights WHERE is_production = 1 LIMIT 1"
+        )
+        if df.empty:
+            raise ValueError("mart_composite_weights 中没有标记 is_production=1 的版本")
+        return df.iloc[0]['weights_version']
+
+    @timing_decorator
+    def load_scores(self, ymd, strategy):
+        """按策略注册表加载某日得分"""
+        ymd_fmt = self._fmt_date(ymd)
+        cfg = self.STRATEGIES[strategy]
+
+        if cfg['source'] == 'composite':
+            weights_version = self.get_production_weights_version()
+            df = Mysql_Utils.execute_query(
+                user=self.user, password=self.password, host=self.host, database=self.database,
+                sql=f"""SELECT ymd, stock_code, composite_score, signal_level, weights_version 
+                        FROM mart_composite_daily 
+                        WHERE ymd='{ymd_fmt}' AND weights_version='{weights_version}'"""
+            )
+            df['score'] = df['composite_score']
+            df['weights_version_out'] = weights_version
+        else:
+            score_col = f"{strategy}_score"
+            df = Mysql_Utils.execute_query(
+                user=self.user, password=self.password, host=self.host, database=self.database,
+                sql=f"SELECT ymd, stock_code, stock_name, {score_col} FROM dwd_factor_summary WHERE ymd='{ymd_fmt}'"
+            )
+            if score_col not in df.columns:
+                logger.warning(f"{ymd} [{strategy}] dwd_factor_summary 缺少列 {score_col}，跳过")
+                return pd.DataFrame()
+            df['score'] = df[score_col]
+            df['weights_version_out'] = None
+            df['signal_level'] = None
+
+        return df
+
+    @timing_decorator
+    def load_blacklist(self, ymd):
+        """黑名单：只过滤 ST股 和退市股"""
+        ymd_fmt = self._fmt_date(ymd)
+        st_df = Mysql_Utils.execute_query(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            sql=f"SELECT stock_code FROM dwd_ashare_stock_base_info WHERE ymd='{ymd_fmt}' AND (stock_name LIKE '%ST%' OR stock_name LIKE '%退%')"
+        )
+        blacklist = set(st_df['stock_code'].tolist()) if not st_df.empty else set()
+        logger.info(f"{ymd} 黑名单(ST/退市): {len(blacklist)} 只")
+        return blacklist
+
+    @timing_decorator
+    def generate_picks(self, ymd, strategy='composite', top_n=50, blacklist=None):
+        """生成某日某策略的选股"""
+        ymd_fmt = self._fmt_date(ymd)
+        cfg = self.STRATEGIES[strategy]
+
+        df = self.load_scores(ymd, strategy)
+        if df.empty:
+            logger.warning(f"{ymd} [{strategy}] 无数据")
+            return pd.DataFrame()
+
+        # 排名
+        df['rank_no'] = df['score'].rank(ascending=False, method='min').astype(int)
+        df = df.sort_values('rank_no')
+
+        # 黑名单过滤（传入则复用，未传入则自查）
+        if blacklist is None:
+            blacklist = self.load_blacklist(ymd)
+        df = df[~df['stock_code'].isin(blacklist)]
+
+        # 门槛型因子：只选得分>0，信号不足当日空仓
+        if cfg.get('require_positive'):
+            valid = df[df['score'] > 0]
+            min_sig = cfg.get('min_signals', 10)
+            if len(valid) < min_sig:
+                logger.info(f"{ymd} [{strategy}] 有效信号仅 {len(valid)} 只 (<{min_sig})，返回空")
+                return pd.DataFrame()
+            picks = valid.head(top_n).copy()
+        else:
+            picks = df.head(top_n).copy()
+
+        if picks.empty:
+            logger.info(f"{ymd} [{strategy}] 过滤后无股票可选")
+            return pd.DataFrame()
+
+        # 补充股票名称
+        if 'stock_name' not in picks.columns or picks['stock_name'].isna().all():
+            names = Mysql_Utils.execute_query(
+                user=self.user, password=self.password, host=self.host, database=self.database,
+                sql=f"SELECT stock_code, stock_name FROM ods_stock_code_daily_insight WHERE ymd='{ymd_fmt}'"
+            )
+            if not names.empty:
+                name_map = dict(zip(names['stock_code'], names['stock_name']))
+                picks['stock_name'] = picks['stock_code'].map(name_map)
+
+        # 整理输出
+        picks['strategy'] = strategy
+        picks['composite_score'] = picks['score']
+        picks['is_valid'] = 1
+        picks['remark'] = None
+
+        out = picks[['ymd', 'stock_code', 'stock_name', 'strategy', 'rank_no',
+                     'composite_score', 'signal_level', 'weights_version_out',
+                     'is_valid', 'remark']].copy()
+        out = out.rename(columns={'weights_version_out': 'weights_version'})
+        out['ymd'] = pd.to_datetime(out['ymd']).dt.strftime('%Y-%m-%d')
+
+        # 落库（INSERT IGNORE，依赖 uk_ymd_code_strategy）
+        Mysql_Utils.data_from_dataframe_to_mysql(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            df=out, table_name='mart_daily_picks',
+            merge_on=['ymd', 'stock_code', 'strategy']
+        )
+        logger.info(f"{ymd} [{strategy}] 选出 {len(picks)} 只，Top1: {picks.iloc[0]['stock_code']} 得分 {picks.iloc[0]['score']:.1f}")
+        return picks
+
+    def get_trading_days_list(self, start_date, end_date):
+        """获取交易日列表"""
+        start_fmt = self._fmt_date(start_date)
+        end_fmt = self._fmt_date(end_date)
+        df = Mysql_Utils.execute_query(
+            user=self.user, password=self.password, host=self.host, database=self.database,
+            sql=f"SELECT ymd FROM ods_trading_days_insight WHERE ymd >= '{start_fmt}' AND ymd <= '{end_fmt}'"
+        )
+        if df.empty:
+            return []
+        return sorted([d.strftime('%Y%m%d') for d in df['ymd'].unique()])
+
+    @timing_decorator
+    def run_range(self, start_date=None, end_date=None, strategies=None):
+        """
+        跑时间范围内的每日选股
+
+        参数：
+            start_date: YYYYMMDD，默认最近5天
+            end_date:   YYYYMMDD，默认今天
+            strategies: 策略名列表，默认用 DEFAULT_STRATEGIES（【调节点2】）
+        """
+        if end_date is None:
+            end_date = DateUtility.today()
+        if start_date is None:
+            start_date = DateUtility.next_day(-5)
+
+        strategies = strategies or self.DEFAULT_STRATEGIES
+        unknown = [s for s in strategies if s not in self.STRATEGIES]
+        if unknown:
+            raise ValueError(f"未知策略: {unknown}，可选: {list(self.STRATEGIES.keys())}")
+
+        trading_days = self.get_trading_days_list(start_date, end_date)
+        if not trading_days:
+            logger.error(f"无交易日: {start_date}~{end_date}")
+            return
+
+        logger.info(f"开始跑选股: {start_date} ~ {end_date}，共 {len(trading_days)} 个交易日，策略: {strategies}")
+
+        for ymd in trading_days:
+            blacklist = self.load_blacklist(ymd)  # 黑名单按天查一次，全天策略复用
+            for strategy in strategies:
+                try:
+                    self.generate_picks(ymd, strategy=strategy, blacklist=blacklist)
+                except Exception as e:
+                    logger.error(f"{ymd} [{strategy}] 选股失败: {e}")
+
+        logger.info(f"选股完成: {start_date} ~ {end_date}")
+
+    @script_run(script_name="daily_picks.py")
+    def setup(self, start_date=None, end_date=None, strategies=None):
+        """入口函数，参数同 run_range"""
+        self.run_range(start_date, end_date, strategies)
+
+
+if __name__ == '__main__':
+    from CommonProperties import set_config
+    set_config.setup_logging_config()
+
+    generator = DailyPicksGenerator()
+
+    # ====================================================================
+    # 【调节点3】手动跑批：在这里改日期范围和策略
+    # ====================================================================
+    # generator.setup()                                              # 默认：最近5天 + 默认策略
+    generator.setup(start_date='20260101', end_date='20261205')  # 11月整月
+    # generator.setup(strategies=['composite', 'pb'])              # 临时换策略组合
 ```
 
 --------------------------------------------------------------------------------
@@ -5277,23 +5558,37 @@ class FactorLibrary:
             return pd.DataFrame(columns=['ymd', 'stock_code', 'chip_gather_trend_score'])
 
     @timing_decorator
+    def derive_shrink_down_score(self, summary_df):
+        """
+        派生缩量阴线合成得分（几何平均软合成）
+        从 volume_shrink_score 和 price_shrink_score 派生，替代已退役的硬门槛 combo
+        逻辑：√(vol × price)，单边满足给半分，双不满足为0
+        """
+        vol_col, price_col = 'volume_shrink_score', 'price_shrink_score'
+
+        if vol_col not in summary_df.columns or price_col not in summary_df.columns:
+            logger.warning("缺少 volume_shrink_score 或 price_shrink_score，跳过 shrink_down 派生")
+            summary_df['shrink_down_score'] = 0.0
+            return summary_df
+
+        vol = summary_df[vol_col].astype(float).fillna(0)
+        price = summary_df[price_col].astype(float).fillna(0)
+        summary_df['shrink_down_score'] = np.sqrt(vol * price).round(2)
+
+        logger.info(f"已派生 shrink_down_score：非零记录 {int((summary_df['shrink_down_score'] > 0).sum())} 条")
+        return summary_df
+
+
+    @timing_decorator
     def aggregate_factors(self, start_date, end_date, factors=None, save_to_mysql=True):
         """
-        因子汇总：把缓存中的各【单因子】得分合并成全市场宽表，写入 dwd_factor_summary。
+        因子汇总：把缓存中的各因子得分合并成全市场宽表，写入 dwd_factor_summary。
 
         处理流程：
-        1) 【骨架】从 ods_stock_code_daily_insight（每日已上市股票码表，含 stock_name）取
-           start_date~end_date 的每日股票池——避免用单日静态名单造成的次新股幽灵行/退市股缺失；
-        2) 【约定式合并】每个因子 DataFrame 遵守"3 列约定"（ymd, stock_code, 唯一得分列），
-           逐因子 left join 到骨架，无手工列映射——新增因子无需改动本函数；
-           合并后得分列保持 NaN（区分"未满足/无数据"与"0 分"），落库前统一填 0；
-        3) 【落库】写入 dwd_factor_summary（merge_on ymd+stock_code，INSERT IGNORE 幂等）。
-
-        参数：
-            factors: None 表示用缓存中全部因子；也可传名单只汇总指定因子；
-            save_to_mysql: False 时仅返回 DataFrame 便于调试，不写库。
-        返回：
-            summary_df（骨架列 + 各因子得分列）
+        1) 【骨架】从 ods_stock_code_daily_insight 取每日股票池；
+        2) 【约定式合并】各因子 DataFrame 按 (ymd, stock_code) left join；
+        3) 【派生合成】调用 derive_shrink_down_score 生成 shrink_down_score（软合成，落表）；
+        4) 【落库】写入 dwd_factor_summary（INSERT IGNORE 幂等）。
         """
         try:
             # ========== 1. 骨架：每日已上市股票 ==========
@@ -5336,7 +5631,11 @@ class FactorLibrary:
                 logger.warning("没有因子成功合并")
                 return pd.DataFrame()
 
-            # ========== 4. 落库：得分列填 0 + 日期转 YYYY-MM-DD ==========
+            # ========== 4. 派生 shrink_down_score（软合成，落表） ==========
+            summary_df = self.derive_shrink_down_score(summary_df)
+            score_cols['shrink_down'] = 'shrink_down_score'
+
+            # ========== 5. 落库：得分列填 0 + 日期转 YYYY-MM-DD ==========
             for col in score_cols.values():
                 summary_df[col] = summary_df[col].fillna(0)
             summary_df['ymd'] = pd.to_datetime(summary_df['ymd'], format='%Y%m%d').dt.strftime('%Y-%m-%d')
@@ -5361,12 +5660,13 @@ class FactorLibrary:
             logger.error(traceback.format_exc())
             return pd.DataFrame()
 
+
     @timing_decorator
     def compose_composite(self, start_date, end_date, weights,
                           zero_fill_factors=(),
                           weights_version='w_default', save_to_mysql=True):
         """
-        合成composite：从 dwd_factor_summary 读单因子得分，按指定权重加权。
+        合成composite：从 dwd_factor_summary 读单因子得分（含 shrink_down_score），按指定权重加权。
 
         与 aggregate_factors（计算+合并一体）的区别：
         - 本函数只做"合成"，单因子得分必须已落库，秒级完成
@@ -5374,15 +5674,16 @@ class FactorLibrary:
         - 结果写入 mart_composite_daily（带 weights_version），同一因子得分可并存多套权重方案
 
         参数：
-            weights: dict，如 {'pb': 0.3, 'shareholder': 0.3, 'zt': -0.15, ...}
-            zero_fill_factors: 缺失按0且权重照算的门槛型因子名单（默认空，combo已改为派生）
+            weights: dict，如 {'pb': 0.25, 'shareholder': 0.25, 'shrink_down': 0.05, ...}
+                     注意：shrink_down 现在直接读表里的 shrink_down_score 列，不再内存派生
+            zero_fill_factors: 缺失按0且权重照算的门槛型因子名单（默认空）
             weights_version: 权重方案标识，用于追溯和对比
             save_to_mysql: False 时仅返回 DataFrame 便于调试
         返回：
             composite_df（ymd, stock_code, composite_score, signal_level, weights_version）
         """
         try:
-            # 读骨架+全部单因子得分
+            # 读骨架+全部单因子得分（含 shrink_down_score）
             score_df = Mysql_Utils.data_from_mysql_to_dataframe(
                 user=self.user, password=self.password, host=self.host, database=self.database,
                 table_name='dwd_factor_summary',
@@ -5394,13 +5695,7 @@ class FactorLibrary:
 
             score_df['ymd'] = pd.to_datetime(score_df['ymd']).dt.strftime('%Y%m%d')
 
-            # 派生因子：缩量+连阴软合成（几何平均，替代已退役的硬门槛 combo）
-            vol_col, price_col = 'volume_shrink_score', 'price_shrink_score'
-            if vol_col in score_df.columns and price_col in score_df.columns:
-                vol = score_df[vol_col].astype(float).fillna(0)
-                price = score_df[price_col].astype(float).fillna(0)
-                score_df['shrink_down_score'] = np.sqrt(vol * price).round(2)
-                logger.info("已派生 shrink_down_score（几何平均软合成）")
+            # 注意：不再这里派生 shrink_down_score，它已由 aggregate_factors 落表
 
             # weights 的 key 映射到得分列名
             contrib = pd.Series(0.0, index=score_df.index)
@@ -5486,66 +5781,18 @@ class FactorLibrary:
         self.compose_composite(
             start_date=start, end_date=end,
             weights={
-                'pb': 0.30,
-                'shareholder': 0.30,
-                'zt': -0.15,
-                'volume_shrink': 0.10,
-                'price_shrink': 0.10,
-                'shrink_down': 0.05,
-                'chip_concentration': 0.00,  # 等IC检验后再调
-                'chip_low_position': 0.00,
-                'chip_gather_trend': 0.00,
+                'pb': 0.25, 'shareholder': 0.25, 'chip_low_position': 0.15,
+                'volume_shrink': 0.15, 'zt': -0.10,
+                'price_shrink': 0.05, 'chip_concentration': 0.05,
+                'shrink_down': 0.05
             },
-            weights_version='w_v1'
+            weights_version='w_v2a'
         )
 
 
 if __name__ == '__main__':
     factorlib = FactorLibrary()
     factorlib.setup()
-
-
-```
-
---------------------------------------------------------------------------------
-## strategy\runer_once.py
-
-```python
-# 写个临时脚本 backfill_factors.py
-from strategy.factor_library import FactorLibrary
-from CommonProperties.DateUtility import DateUtility
-
-if __name__ == '__main__':
-    factor_lib = FactorLibrary()
-
-    # 按月分段回填，避免内存溢出
-    months = [
-        ('20260101', '20260131'),
-        ('20260201', '20260228'),
-        ('20260301', '20260331'),
-        ('20260401', '20260430'),
-        ('20260501', '20260531'),
-        ('20260601', '20260630'),
-        ('20260701', '20260731'),
-        ('20260801', '20260831'),
-        ('20260901', '20260930'),
-        ('20261001', '20261031'),
-        ('20261101', '20261125'),
-    ]
-
-    for start, end in months:
-        print(f"回填 {start} ~ {end}")
-        factor_lib.pb_factor_score(start_date=start, end_date=end)
-        factor_lib.zt_factor_score(start_date=start, end_date=end)
-        factor_lib.shareholder_factor_score(start_date=start, end_date=end)
-        factor_lib.volume_shrink_factor(start_date=start, end_date=end)
-        factor_lib.price_shrink_factor(start_date=start, end_date=end)
-        factor_lib.chip_concentration_score(start_date=start, end_date=end)
-        factor_lib.chip_low_position_score(start_date=start, end_date=end)
-        factor_lib.chip_gather_trend_score(start_date=start, end_date=end)
-        factor_lib.aggregate_factors(start_date=start, end_date=end)
-        factor_lib.cached_factors.clear()  # 清缓存，释放内存
-
 
 
 ```

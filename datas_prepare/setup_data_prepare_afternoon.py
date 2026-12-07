@@ -18,6 +18,7 @@ from datas_prepare.C01_data_download_daily.download_tushare_data_afternoon impor
 from datas_prepare.C04_data_DWD.calculate_DWD_datas import CalDWD
 from datas_prepare.C05_data_MART.calculate_MART_datas import CalDMART
 from strategy.factor_library import FactorLibrary
+from strategy.daily_picks import DailyPicksGenerator
 
 import CommonProperties.set_config as set_config
 
@@ -32,6 +33,7 @@ class RunDataDaily:
         self.dwd_cal = CalDWD()
         self.dmart_cal = CalDMART()
         self.factor_library = FactorLibrary()
+        self.dailypicker = DailyPicksGenerator()
 
     def send_logfile_email(self):
         """
@@ -62,6 +64,9 @@ class RunDataDaily:
 
         #  因子计算
         self.factor_library.setup()
+
+        #  根据因子选股
+        self.dailypicker.setup()
 
         #  发送邮件
         self.send_logfile_email()

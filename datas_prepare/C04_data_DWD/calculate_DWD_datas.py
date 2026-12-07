@@ -910,7 +910,7 @@ class CalDWD:
 
         # 日期范围：默认当月，支持传入参数回填历史
         if not start_date:
-            start_date = DateUtility.first_day_of_month()
+            start_date = DateUtility.next_day(-12)
         if not end_date:
             end_date = DateUtility.today()
 
